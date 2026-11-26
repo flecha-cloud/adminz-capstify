@@ -1,5 +1,5 @@
 
-name = "capstify-admin-z"
+name = "adminz-capstify"
 main = "src/index.js"
 compatibility_date = "2026-11-26"
 
