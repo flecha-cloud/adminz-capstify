@@ -20,25 +20,17 @@ function randomHex(length = 32) {
 }
 
 function hexBytes(hex) {
-  return new Uint8Array(
-    hex.match(/.{2}/g).map(x => parseInt(x, 16))
-  );
+  return new Uint8Array(hex.match(/.{2}/g).map(x => parseInt(x, 16)));
 }
 
 async function digest(value) {
   const result = await crypto.subtle.digest("SHA-256", enc.encode(value));
-  return Array.from(new Uint8Array(result), b =>
-    b.toString(16).padStart(2, "0")
-  ).join("");
+  return Array.from(new Uint8Array(result), b => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function makePassword(password, salt) {
   const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
+    "raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]
   );
 
   const result = await crypto.subtle.deriveBits({
@@ -48,9 +40,7 @@ async function makePassword(password, salt) {
     hash: "SHA-256"
   }, key, 256);
 
-  return Array.from(new Uint8Array(result), b =>
-    b.toString(16).padStart(2, "0")
-  ).join("");
+  return Array.from(new Uint8Array(result), b => b.toString(16).padStart(2, "0")).join("");
 }
 
 function equal(a, b) {
@@ -63,7 +53,7 @@ function equal(a, b) {
   return result === 0;
 }
 
-function cookieValue(request, name) {
+function getCookie(request, name) {
   const cookies = request.headers.get("Cookie") || "";
   const item = cookies.split(";").map(x => x.trim())
     .find(x => x.startsWith(name + "="));
@@ -74,7 +64,7 @@ function setCookie(token) {
   return `__Host-capstify_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`;
 }
 
-function removeCookie() {
+function clearCookie() {
   return "__Host-capstify_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
 }
 
@@ -83,7 +73,7 @@ function validOrigin(request) {
   return !origin || origin === new URL(request.url).origin;
 }
 
-async function getUserCount(env) {
+async function userCount(env) {
   const result = await env.DB.prepare(
     "SELECT COUNT(*) AS total FROM users"
   ).first();
@@ -103,9 +93,8 @@ async function createSession(userId, env) {
   return token;
 }
 
-async function currentUser(request, env) {
-  const token = cookieValue(request, "__Host-capstify_session");
-
+async function getCurrentUser(request, env) {
+  const token = getCookie(request, "__Host-capstify_session");
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
 
   const tokenHash = await digest(token);
@@ -113,26 +102,53 @@ async function currentUser(request, env) {
   return await env.DB.prepare(`
     SELECT users.id, users.name, users.username
     FROM sessions
-    INNER JOIN users ON users.id = sessions.user_id
+    JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ?
       AND sessions.expires_at > ?
     LIMIT 1
   `).bind(tokenHash, new Date().toISOString()).first();
 }
 
-async function api(request, env, path) {
+async function getDashboardStats(env) {
+  return await env.DB.prepare(`
+    SELECT
+      (SELECT COUNT(*)
+       FROM orders
+       WHERE date(created_at) = date('now', '+7 hours')
+      ) AS orders_today,
+
+      (SELECT COUNT(*)
+       FROM products
+      ) AS total_products,
+
+      (SELECT COALESCE(SUM(stock), 0)
+       FROM products
+      ) AS total_stock,
+
+      (SELECT COUNT(*)
+       FROM orders
+       WHERE LOWER(COALESCE(order_status, 'new'))
+         NOT IN ('shipped', 'delivered', 'completed', 'cancelled')
+      ) AS pending_shipments,
+
+      (SELECT COALESCE(SUM(total_amount), 0)
+       FROM orders
+       WHERE date(created_at) = date('now', '+7 hours')
+      ) AS revenue_today
+  `).first();
+}
+
+async function handleAPI(request, env, path) {
   if (request.method === "GET" && path === "/api/health") {
-    const count = await getUserCount(env);
     return json({
       success: true,
       app: "Capstify-Admin Z",
-      database: "connected",
-      setupRequired: count === 0
+      database: "connected"
     });
   }
 
   if (request.method === "GET" && path === "/api/setup-status") {
-    return json({ setupRequired: await getUserCount(env) === 0 });
+    return json({ setupRequired: await userCount(env) === 0 });
   }
 
   if (request.method === "POST" && !validOrigin(request)) {
@@ -143,11 +159,11 @@ async function api(request, env, path) {
     if (!env.SETUP_TOKEN) {
       return json({
         success: false,
-        message: "SETUP_TOKEN belum dikonfigurasi di Production."
+        message: "SETUP_TOKEN belum dikonfigurasi."
       }, 500);
     }
 
-    if (await getUserCount(env) > 0) {
+    if (await userCount(env) > 0) {
       return json({
         success: false,
         message: "Akun administrator sudah dibuat."
@@ -165,9 +181,8 @@ async function api(request, env, path) {
     const username = typeof body.username === "string"
       ? body.username.trim().toLowerCase() : "";
     const password = body.password;
-    const setupToken = body.setupToken;
 
-    if (!equal(setupToken, env.SETUP_TOKEN)) {
+    if (!equal(body.setupToken, env.SETUP_TOKEN)) {
       return json({ success: false, message: "Kode setup salah." }, 403);
     }
 
@@ -176,17 +191,11 @@ async function api(request, env, path) {
     }
 
     if (!/^[a-z0-9_.-]{3,30}$/.test(username)) {
-      return json({
-        success: false,
-        message: "Username harus 3–30 karakter dan hanya memakai huruf, angka, titik, atau garis bawah."
-      }, 400);
+      return json({ success: false, message: "Username tidak valid." }, 400);
     }
 
     if (typeof password !== "string" || password.length < 8 || password.length > 128) {
-      return json({
-        success: false,
-        message: "Password harus minimal 8 karakter."
-      }, 400);
+      return json({ success: false, message: "Password minimal 8 karakter." }, 400);
     }
 
     const salt = randomHex(16);
@@ -200,15 +209,13 @@ async function api(request, env, path) {
 
       return json({
         success: true,
-        message: "Akun administrator berhasil dibuat. Silakan login."
+        message: "Akun berhasil dibuat. Silakan login."
       }, 201);
     } catch (error) {
-      console.error("SETUP DATABASE ERROR:", error?.stack || error);
-
+      console.error("SETUP ERROR:", error?.stack || error);
       return json({
         success: false,
-        message: "Gagal menyimpan akun administrator.",
-        detail: error?.message || String(error)
+        message: "Gagal menyimpan akun."
       }, 500);
     }
   }
@@ -225,15 +232,13 @@ async function api(request, env, path) {
       ? body.username.trim().toLowerCase() : "";
     const password = body.password;
 
-    if (typeof password !== "string" || !username) {
+    if (!username || typeof password !== "string") {
       return json({ success: false, message: "Username atau password salah." }, 401);
     }
 
     const user = await env.DB.prepare(`
       SELECT id, name, username, password_hash
-      FROM users
-      WHERE username = ?
-      LIMIT 1
+      FROM users WHERE username = ? LIMIT 1
     `).bind(username).first();
 
     if (!user || typeof user.password_hash !== "string") {
@@ -262,7 +267,7 @@ async function api(request, env, path) {
   }
 
   if (request.method === "GET" && path === "/api/me") {
-    const user = await currentUser(request, env);
+    const user = await getCurrentUser(request, env);
 
     if (!user) {
       return json({ success: false, authenticated: false }, 401);
@@ -275,8 +280,29 @@ async function api(request, env, path) {
     });
   }
 
+  if (request.method === "GET" && path === "/api/dashboard") {
+    const user = await getCurrentUser(request, env);
+
+    if (!user) {
+      return json({ success: false, message: "Silakan login kembali." }, 401);
+    }
+
+    const stats = await getDashboardStats(env);
+
+    return json({
+      success: true,
+      stats: {
+        ordersToday: Number(stats.orders_today || 0),
+        totalProducts: Number(stats.total_products || 0),
+        totalStock: Number(stats.total_stock || 0),
+        pendingShipments: Number(stats.pending_shipments || 0),
+        revenueToday: Number(stats.revenue_today || 0)
+      }
+    });
+  }
+
   if (request.method === "POST" && path === "/api/logout") {
-    const token = cookieValue(request, "__Host-capstify_session");
+    const token = getCookie(request, "__Host-capstify_session");
 
     if (token && /^[a-f0-9]{64}$/.test(token)) {
       await env.DB.prepare(
@@ -285,7 +311,7 @@ async function api(request, env, path) {
     }
 
     return json({ success: true }, 200, {
-      "Set-Cookie": removeCookie()
+      "Set-Cookie": clearCookie()
     });
   }
 
@@ -301,85 +327,197 @@ const HTML = `<!DOCTYPE html>
 <title>Capstify-Admin Z</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;padding:20px;background:#111116;color:#f1f0f5;font-family:Arial,sans-serif;display:flex;align-items:center;justify-content:center}
+body{margin:0;background:#111116;color:#f1f0f5;font-family:Arial,sans-serif;min-height:100vh}
 .hidden{display:none!important}
-.card{width:100%;max-width:420px;padding:28px;background:#1b1b22;border:1px solid #30303a;border-radius:20px}
-.logo{width:50px;height:50px;display:grid;place-items:center;background:#333044;border-radius:15px;font-size:25px;margin-bottom:22px}
+button,input{font:inherit}
+button{cursor:pointer}
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.auth-card{width:100%;max-width:420px;background:#1b1b22;border:1px solid #30303a;border-radius:20px;padding:28px}
+.logo{width:50px;height:50px;background:#333044;border-radius:15px;display:grid;place-items:center;font-size:25px;margin-bottom:22px}
 h1{font-size:23px;margin:0 0 9px}
 .sub{font-size:13px;color:#9998a8;line-height:1.6;margin:0 0 24px}
 label{display:block;font-size:12px;color:#c4c2ce;margin:15px 0 8px}
-input{width:100%;padding:14px;background:#121218;border:1px solid #393944;border-radius:11px;color:white;font-size:14px;outline:none}
+input{width:100%;padding:14px;background:#121218;border:1px solid #393944;border-radius:11px;color:white;outline:none}
 input:focus{border-color:#a28be5}
-button{width:100%;padding:14px;margin-top:22px;border:0;border-radius:11px;background:#9b85d4;color:#17131f;font-weight:bold;font-size:14px;cursor:pointer}
-button:disabled{opacity:.6}
-.message{font-size:13px;line-height:1.5;margin-top:15px;color:#e9a0a0;overflow-wrap:anywhere}
-.dashboard{width:100%;max-width:760px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:22px}
-.top h1{font-size:21px}
-.top button{width:auto;margin:0;padding:11px 16px}
-.welcome{padding:24px;background:#1b1b22;border:1px solid #30303a;border-radius:18px;margin-bottom:16px}
-.welcome h2{margin:0 0 8px;font-size:20px}
-.welcome p{margin:0;color:#9998a8;font-size:13px;line-height:1.6}
-.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.tile{padding:19px;background:#1b1b22;border:1px solid #30303a;border-radius:15px}
-.emoji{font-size:23px;margin-bottom:12px}
-.tile strong{display:block;font-size:14px}
-.tile span{display:block;margin-top:6px;color:#9998a8;font-size:12px}
-@media(max-width:400px){.card{padding:22px}}
+.primary{width:100%;padding:14px;margin-top:22px;border:0;border-radius:11px;background:#9b85d4;color:#17131f;font-weight:bold}
+.primary:disabled{opacity:.6}
+.message{font-size:13px;line-height:1.5;margin-top:15px;color:#e9a0a0}
+.app{display:flex;min-height:100vh}
+.sidebar{width:235px;background:#19191f;border-right:1px solid #30303a;padding:24px 16px;flex-shrink:0}
+.brand{display:flex;align-items:center;gap:11px;padding:4px 8px 25px}
+.brand-icon{width:40px;height:40px;background:#333044;border-radius:12px;display:grid;place-items:center;font-size:21px}
+.brand strong{font-size:14px}
+.brand small{display:block;color:#9998a8;font-size:10px;margin-top:4px}
+.nav-title{font-size:10px;color:#777684;padding:12px 10px 9px;letter-spacing:1px}
+.nav{width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:13px 12px;margin:3px 0;border:0;border-radius:10px;background:transparent;color:#aaa9b6;font-size:13px}
+.nav.active{background:#302b3d;color:#e1d5ff}
+.nav.disabled{opacity:.45;cursor:default}
+.side-bottom{margin-top:35px;border-top:1px solid #30303a;padding-top:18px}
+.main{flex:1;min-width:0;padding:30px}
+.header{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:28px}
+.header h1{font-size:24px}
+.header p{font-size:12px;color:#9998a8;margin:7px 0 0}
+.user-area{display:flex;align-items:center;gap:12px}
+.avatar{width:38px;height:38px;border-radius:12px;background:#393348;display:grid;place-items:center}
+.user-name{font-size:12px;color:#dedbe7}
+.logout{border:1px solid #393944;background:#22222a;color:#d6d3df;padding:10px 13px;border-radius:9px;font-size:12px}
+.section-title{font-size:14px;margin:0 0 14px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.stat{background:#1b1b22;border:1px solid #30303a;border-radius:15px;padding:19px;min-width:0}
+.stat-icon{font-size:21px;margin-bottom:17px}
+.stat-label{font-size:12px;color:#aaa8b6}
+.stat-value{font-size:27px;font-weight:700;margin-top:9px;overflow-wrap:anywhere}
+.stat-note{font-size:10px;color:#858392;margin-top:8px}
+.revenue{margin-top:17px;background:#1b1b22;border:1px solid #30303a;border-radius:15px;padding:20px}
+.revenue-label{font-size:12px;color:#aaa8b6}
+.revenue-value{font-size:25px;font-weight:bold;margin-top:10px}
+.bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:17px}
+.panel{background:#1b1b22;border:1px solid #30303a;border-radius:15px;padding:20px}
+.panel h3{font-size:13px;margin:0 0 12px}
+.panel p{font-size:12px;color:#9998a8;line-height:1.7;margin:0}
+.status{display:inline-block;background:#26382f;color:#a7d5b8;padding:6px 9px;border-radius:20px;font-size:10px}
+.footer{color:#777684;font-size:10px;margin-top:25px}
+@media(max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){
+ .app{display:block}
+ .sidebar{width:100%;padding:12px 15px;border-right:0;border-bottom:1px solid #30303a}
+ .brand{padding:2px 5px 12px}
+ .nav-title{display:none}
+ .nav-list{display:flex;gap:6px;overflow-x:auto}
+ .nav{white-space:nowrap;width:auto;padding:10px;font-size:11px}
+ .side-bottom{display:none}
+ .main{padding:22px 16px}
+ .header{align-items:flex-start}
+ .header h1{font-size:21px}
+ .user-name{display:none}
+ .stats{gap:10px}
+ .stat{padding:15px}
+ .stat-value{font-size:23px}
+ .bottom-grid{grid-template-columns:1fr}
+}
 </style>
 </head>
 <body>
-<div id="auth" class="card">
-  <div class="logo">🧢</div>
-  <h1 id="heading">Capstify-Admin Z</h1>
-  <p id="subtitle" class="sub">Sales Management System · Private Workspace</p>
 
-  <form id="setupForm" class="hidden">
-    <label>Nama kamu</label>
-    <input id="name" maxlength="80" required placeholder="Nama administrator">
-    <label>Username</label>
-    <input id="newUsername" maxlength="30" required autocomplete="username" placeholder="Buat username">
-    <label>Password</label>
-    <input id="newPassword" type="password" minlength="8" maxlength="128" required autocomplete="new-password" placeholder="Minimal 8 karakter">
-    <label>Konfirmasi password</label>
-    <input id="confirmPassword" type="password" required placeholder="Ulangi password">
-    <label>Kode setup rahasia</label>
-    <input id="setupToken" type="password" required autocomplete="off" placeholder="SETUP_TOKEN">
-    <button id="setupButton">Buat Akun Administrator</button>
-  </form>
+<div id="authWrap" class="auth-wrap">
+  <div class="auth-card">
+    <div class="logo">🧢</div>
+    <h1 id="authTitle">Capstify-Admin Z</h1>
+    <p id="authSubtitle" class="sub">Sales Management System · Private Workspace</p>
 
-  <form id="loginForm" class="hidden">
-    <label>Username</label>
-    <input id="username" required autocomplete="username" placeholder="Username">
-    <label>Password</label>
-    <input id="password" type="password" required autocomplete="current-password" placeholder="Password">
-    <button id="loginButton">Masuk ke Dashboard</button>
-  </form>
-  <div id="message" class="message"></div>
+    <form id="setupForm" class="hidden">
+      <label>Nama kamu</label>
+      <input id="setupName" maxlength="80" required placeholder="Nama administrator">
+      <label>Username</label>
+      <input id="setupUsername" maxlength="30" required placeholder="Buat username">
+      <label>Password</label>
+      <input id="setupPassword" type="password" minlength="8" maxlength="128" required placeholder="Minimal 8 karakter">
+      <label>Konfirmasi password</label>
+      <input id="setupConfirm" type="password" required placeholder="Ulangi password">
+      <label>Kode setup rahasia</label>
+      <input id="setupToken" type="password" required placeholder="SETUP_TOKEN">
+      <button id="setupButton" class="primary">Buat Akun Administrator</button>
+    </form>
+
+    <form id="loginForm" class="hidden">
+      <label>Username</label>
+      <input id="loginUsername" required autocomplete="username" placeholder="Username">
+      <label>Password</label>
+      <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="Password">
+      <button id="loginButton" class="primary">Masuk ke Dashboard</button>
+    </form>
+    <div id="authMessage" class="message"></div>
+  </div>
 </div>
 
-<div id="dashboard" class="dashboard hidden">
-  <div class="top">
-    <h1>🧢 Capstify-Admin Z</h1>
-    <button id="logoutButton">Keluar</button>
-  </div>
-  <div class="welcome">
-    <h2 id="welcomeName">Selamat datang!</h2>
-    <p>Workspace pribadi untuk mengelola operasional penjualan dan persediaan barang.</p>
-  </div>
-  <div class="tiles">
-    <div class="tile"><div class="emoji">📦</div><strong>Produk</strong><span>Kelola katalog produk</span></div>
-    <div class="tile"><div class="emoji">🗃️</div><strong>Stok Barang</strong><span>Pantau persediaan</span></div>
-    <div class="tile"><div class="emoji">🛍️</div><strong>Pesanan</strong><span>Kelola pesanan masuk</span></div>
-    <div class="tile"><div class="emoji">📊</div><strong>Laporan</strong><span>Rekap penjualan</span></div>
-  </div>
+<div id="app" class="app hidden">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">🧢</div>
+      <div><strong>Capstify-Admin Z</strong><small>SALES MANAGEMENT</small></div>
+    </div>
+
+    <div class="nav-title">MENU UTAMA</div>
+    <div class="nav-list">
+      <button class="nav active">▦ &nbsp; Dashboard</button>
+      <button class="nav disabled" disabled>▣ &nbsp; Produk</button>
+      <button class="nav disabled" disabled>▤ &nbsp; Stok Barang</button>
+      <button class="nav disabled" disabled>▧ &nbsp; Pesanan</button>
+      <button class="nav disabled" disabled>⇢ &nbsp; Pengiriman</button>
+      <button class="nav disabled" disabled>▥ &nbsp; Laporan</button>
+    </div>
+
+    <div class="side-bottom">
+      <div class="nav-title">AKUN</div>
+      <button class="nav disabled" disabled>⚙ &nbsp; Pengaturan</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="header">
+      <div>
+        <h1>Dashboard</h1>
+        <p>Ringkasan operasional Capstify-Admin Z</p>
+      </div>
+      <div class="user-area">
+        <div class="avatar">👤</div>
+        <span id="userName" class="user-name">Administrator</span>
+        <button id="logoutButton" class="logout">Keluar</button>
+      </div>
+    </div>
+
+    <h2 class="section-title">Ringkasan Hari Ini</h2>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-icon">🛍️</div>
+        <div class="stat-label">Total Pesanan</div>
+        <div id="ordersToday" class="stat-value">–</div>
+        <div class="stat-note">Pesanan hari ini</div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon">📦</div>
+        <div class="stat-label">Total Produk</div>
+        <div id="totalProducts" class="stat-value">–</div>
+        <div class="stat-note">SKU terdaftar</div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon">🗃️</div>
+        <div class="stat-label">Stok Barang</div>
+        <div id="totalStock" class="stat-value">–</div>
+        <div class="stat-note">Total unit stok</div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon">🚚</div>
+        <div class="stat-label">Belum Dikirim</div>
+        <div id="pendingShipments" class="stat-value">–</div>
+        <div class="stat-note">Pesanan belum selesai dikirim</div>
+      </div>
+    </div>
+
+    <div class="revenue">
+      <div class="revenue-label">Omzet Pesanan Hari Ini</div>
+      <div id="revenueToday" class="revenue-value">–</div>
+    </div>
+
+    <div class="bottom-grid">
+      <div class="panel">
+        <h3>Status Aplikasi</h3>
+        <span class="status">● Database terhubung</span>
+        <p style="margin-top:12px">Data ringkasan dibaca langsung dari database Capstify-Admin Z.</p>
+      </div>
+      <div class="panel">
+        <h3>Pengembangan Berikutnya</h3>
+        <p>Modul produk, stok, pesanan, pengiriman, dan laporan akan diaktifkan bertahap.</p>
+      </div>
+    </div>
+
+    <div class="footer">Capstify-Admin Z · Private Workspace</div>
+  </main>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-const auth = $("auth");
-const dashboard = $("dashboard");
-const message = $("message");
 
 async function api(path, data) {
   const response = await fetch(path, {
@@ -393,162 +531,60 @@ async function api(path, data) {
   try {
     result = await response.json();
   } catch {
-    throw new Error("Server mengirim respons yang tidak valid.");
+    throw new Error("Respons server tidak valid.");
   }
 
   if (!response.ok) {
-    throw new Error(result.detail || result.message || "Terjadi kesalahan.");
+    throw new Error(result.message || "Terjadi kesalahan.");
   }
 
   return result;
 }
 
-function showMessage(value) {
-  message.textContent = value;
+function authMessage(text) {
+  $("authMessage").textContent = text;
 }
 
 function showSetup() {
-  auth.classList.remove("hidden");
-  dashboard.classList.add("hidden");
+  $("authWrap").classList.remove("hidden");
+  $("app").classList.add("hidden");
   $("setupForm").classList.remove("hidden");
   $("loginForm").classList.add("hidden");
-  $("heading").textContent = "Buat Akun Pertama";
-  $("subtitle").textContent = "Buat akun administrator pribadi kamu.";
+  $("authTitle").textContent = "Buat Akun Pertama";
+  $("authSubtitle").textContent = "Buat akun administrator pribadi kamu.";
 }
 
 function showLogin() {
-  auth.classList.remove("hidden");
-  dashboard.classList.add("hidden");
+  $("authWrap").classList.remove("hidden");
+  $("app").classList.add("hidden");
   $("setupForm").classList.add("hidden");
   $("loginForm").classList.remove("hidden");
-  $("heading").textContent = "Selamat Datang";
-  $("subtitle").textContent = "Masuk ke workspace Capstify-Admin Z.";
+  $("authTitle").textContent = "Selamat Datang";
+  $("authSubtitle").textContent = "Masuk ke workspace Capstify-Admin Z.";
 }
 
-function showDashboard(user) {
-  auth.classList.add("hidden");
-  dashboard.classList.remove("hidden");
-  $("welcomeName").textContent = "Halo, " + user.name + "!";
+function showApp(user) {
+  $("authWrap").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  $("userName").textContent = user.name;
+  loadDashboard();
 }
 
-async function initialize() {
-  try {
-    const result = await api("/api/me");
-    showDashboard(result.user);
-    return;
-  } catch {}
-
-  try {
-    const status = await api("/api/setup-status");
-    if (status.setupRequired) {
-      showSetup();
-    } else {
-      showLogin();
-    }
-  } catch (error) {
-    showLogin();
-    showMessage(error.message);
-  }
+function formatNumber(value) {
+  return new Intl.NumberFormat("id-ID").format(value || 0);
 }
 
-$("setupForm").addEventListener("submit", async event => {
-  event.preventDefault();
+function formatRupiah(value) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0
+  }).format(value || 0);
+}
 
-  if ($("newPassword").value !== $("confirmPassword").value) {
-    showMessage("Konfirmasi password tidak sama.");
-    return;
-  }
-
-  $("setupButton").disabled = true;
-  showMessage("Sedang membuat akun...");
-
+async function loadDashboard() {
   try {
-    const result = await api("/api/setup", {
-      name: $("name").value,
-      username: $("newUsername").value,
-      password: $("newPassword").value,
-      setupToken: $("setupToken").value
-    });
+    const result = await api("/api/dashboard");
+    const s = result.stats;
 
-    $("username").value = $("newUsername").value;
-    $("newPassword").value = "";
-    $("confirmPassword").value = "";
-    $("setupToken").value = "";
-    showLogin();
-    showMessage(result.message + " Silakan login.");
-  } catch (error) {
-    showMessage(error.message);
-  } finally {
-    $("setupButton").disabled = false;
-  }
-});
-
-$("loginForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  $("loginButton").disabled = true;
-  showMessage("Memeriksa akun...");
-
-  try {
-    const result = await api("/api/login", {
-      username: $("username").value,
-      password: $("password").value
-    });
-
-    showDashboard(result.user);
-  } catch (error) {
-    showMessage(error.message);
-  } finally {
-    $("loginButton").disabled = false;
-  }
-});
-
-$("logoutButton").addEventListener("click", async () => {
-  try {
-    await api("/api/logout", {});
-    $("password").value = "";
-    showLogin();
-    showMessage("Kamu sudah keluar.");
-  } catch (error) {
-    showMessage(error.message);
-  }
-});
-
-initialize();
-</script>
-</body>
-</html>`;
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-
-    try {
-      if (url.pathname.startsWith("/api/")) {
-        return await api(request, env, url.pathname);
-      }
-
-      if (request.method !== "GET") {
-        return new Response("Method Not Allowed", { status: 405 });
-      }
-
-      return new Response(HTML, {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-          "Referrer-Policy": "strict-origin-when-cross-origin",
-          "X-Frame-Options": "DENY"
-        }
-      });
-    } catch (error) {
-      console.error("CAPSTIFY SERVER ERROR:", error?.stack || error);
-
-      return json({
-        success: false,
-        message: "Terjadi kesalahan server.",
-        detail: error?.message || String(error)
-      }, 500);
-    }
-  }
-};
-          
+    $("ordersToday").textContent = formatNumb
