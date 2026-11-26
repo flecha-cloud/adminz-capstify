@@ -1,9 +1,0 @@
-
-name = "capstify-admin-z"
-main = "src/index.js"
-compatibility_date = "2026-11-26"
-
-[[d1_databases]]
-binding = "DB"
-database_name = "capstify-admin-z"
-database_id = "ISI_DATABASE_ID_NANTI"
