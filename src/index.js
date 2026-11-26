@@ -1,0 +1,1240 @@
+const ITERATIONS = 100000;
+const enc = new TextEncoder();
+const SESSION_DAYS = 7;
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...headers
+    }
+  });
+}
+
+function randomHex(length = 32) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(length)),
+    b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexBytes(hex) {
+  return new Uint8Array(hex.match(/.{2}/g).map(x => parseInt(x, 16)));
+}
+
+async function digest(value) {
+  const result = await crypto.subtle.digest("SHA-256", enc.encode(value));
+  return Array.from(new Uint8Array(result),
+    b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function makePassword(password, salt) {
+  const key = await crypto.subtle.importKey(
+    "raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]
+  );
+  const result = await crypto.subtle.deriveBits({
+    name: "PBKDF2",
+    salt: hexBytes(salt),
+    iterations: ITERATIONS,
+    hash: "SHA-256"
+  }, key, 256);
+  return Array.from(new Uint8Array(result),
+    b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function equal(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  let result = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    result |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return result === 0;
+}
+
+function cookie(request, name) {
+  const all = request.headers.get("Cookie") || "";
+  const item = all.split(";").map(x => x.trim())
+    .find(x => x.startsWith(name + "="));
+  return item ? item.slice(name.length + 1) : null;
+}
+
+function setCookie(token) {
+  return `__Host-capstify_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`;
+}
+
+function clearCookie() {
+  return "__Host-capstify_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
+}
+
+function validOrigin(request) {
+  const origin = request.headers.get("Origin");
+  return !origin || origin === new URL(request.url).origin;
+}
+
+async function userCount(env) {
+  const r = await env.DB.prepare("SELECT COUNT(*) AS total FROM users").first();
+  return Number(r?.total || 0);
+}
+
+async function currentUser(request, env) {
+  const token = cookie(request, "__Host-capstify_session");
+  if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
+  return await env.DB.prepare(`
+    SELECT users.id, users.name, users.username
+    FROM sessions
+    JOIN users ON users.id = sessions.user_id
+    WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+    LIMIT 1
+  `).bind(await digest(token), new Date().toISOString()).first();
+}
+
+async function createSession(userId, env) {
+  const token = randomHex(32);
+  await env.DB.prepare(`
+    INSERT INTO sessions (user_id, token_hash, expires_at)
+    VALUES (?, ?, ?)
+  `).bind(
+    userId,
+    await digest(token),
+    new Date(Date.now() + SESSION_DAYS * 86400000).toISOString()
+  ).run();
+  return token;
+}
+
+async function dashboardStats(env) {
+  return await env.DB.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM orders
+       WHERE date(created_at) = date('now', '+7 hours')) AS orders_today,
+      (SELECT COUNT(*) FROM products) AS total_products,
+      (SELECT COALESCE(SUM(stock),0) FROM products) AS total_stock,
+      (SELECT COUNT(*) FROM orders
+       WHERE LOWER(COALESCE(order_status,'new'))
+       NOT IN ('shipped','delivered','completed','cancelled')) AS pending,
+      (SELECT COALESCE(SUM(total_amount),0) FROM orders
+       WHERE date(created_at) = date('now', '+7 hours')) AS revenue
+  `).first();
+}
+
+function validProduct(body) {
+  const sku = typeof body.sku === "string" ? body.sku.trim().toUpperCase() : "";
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const variant = typeof body.variant === "string" ? body.variant.trim() : "";
+  const price = Number(body.price);
+  const stock = Number(body.stock);
+
+  if (!sku || sku.length > 60) return { error: "SKU wajib diisi (maksimal 60 karakter)." };
+  if (!name || name.length > 150) return { error: "Nama produk wajib diisi (maksimal 150 karakter)." };
+  if (variant.length > 100) return { error: "Varian terlalu panjang." };
+  if (!Number.isFinite(price) || price < 0 || price > 1000000000000) {
+    return { error: "Harga produk tidak valid." };
+  }
+  if (!Number.isSafeInteger(stock) || stock < 0 || stock > 1000000000) {
+    return { error: "Stok harus berupa bilangan bulat minimal 0." };
+  }
+  return { sku, name, variant, price, stock };
+}
+
+async function readBody(request) {
+  try { return await request.json(); }
+  catch { return null; }
+}
+
+async function api(request, env, path) {
+  const method = request.method;
+
+  if (method === "GET" && path === "/api/health") {
+    return json({ success: true, app: "Capstify-Admin Z", database: "connected" });
+  }
+
+  if (method === "GET" && path === "/api/setup-status") {
+    return json({ setupRequired: (await userCount(env)) === 0 });
+  }
+
+  if (method === "POST" && !validOrigin(request)) {
+    return json({ success: false, message: "Permintaan tidak valid." }, 403);
+  }
+
+  if (method === "POST" && path === "/api/setup") {
+    if (!env.SETUP_TOKEN) {
+      return json({ success: false, message: "SETUP_TOKEN belum dikonfigurasi." }, 500);
+    }
+    if (await userCount(env) > 0) {
+      return json({ success: false, message: "Akun administrator sudah dibuat." }, 403);
+    }
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+
+    const name = typeof b.name === "string" ? b.name.trim() : "";
+    const username = typeof b.username === "string" ? b.username.trim().toLowerCase() : "";
+    const password = b.password;
+
+    if (!equal(b.setupToken, env.SETUP_TOKEN)) {
+      return json({ success: false, message: "Kode setup salah." }, 403);
+    }
+    if (!name || name.length > 80 ||
+        !/^[a-z0-9_.-]{3,30}$/.test(username) ||
+        typeof password !== "string" || password.length < 8 || password.length > 128) {
+      return json({ success: false, message: "Data akun tidak valid." }, 400);
+    }
+
+    const salt = randomHex(16);
+    const hash = await makePassword(password, salt);
+    try {
+      await env.DB.prepare(`
+        INSERT INTO users (name, username, password_hash, role)
+        VALUES (?, ?, ?, 'admin')
+      `).bind(name, username, salt + ":" + hash).run();
+      return json({ success: true, message: "Akun berhasil dibuat. Silakan login." }, 201);
+    } catch (e) {
+      console.error(e);
+      return json({ success: false, message: "Gagal membuat akun." }, 500);
+    }
+  }
+
+  if (method === "POST" && path === "/api/login") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+    const username = typeof b.username === "string" ? b.username.trim().toLowerCase() : "";
+    if (!username || typeof b.password !== "string") {
+      return json({ success: false, message: "Username atau password salah." }, 401);
+    }
+    const user = await env.DB.prepare(`
+      SELECT id, name, username, password_hash FROM users
+      WHERE username = ? LIMIT 1
+    `).bind(username).first();
+    if (!user || typeof user.password_hash !== "string") {
+      return json({ success: false, message: "Username atau password salah." }, 401);
+    }
+    const parts = user.password_hash.split(":");
+    if (parts.length !== 2 || !/^[a-f0-9]{32}$/.test(parts[0])) {
+      return json({ success: false, message: "Data akun tidak valid." }, 500);
+    }
+    const submitted = await makePassword(b.password, parts[0]);
+    if (!equal(submitted, parts[1])) {
+      return json({ success: false, message: "Username atau password salah." }, 401);
+    }
+    const token = await createSession(user.id, env);
+    return json({
+      success: true,
+      user: { name: user.name, username: user.username }
+    }, 200, { "Set-Cookie": setCookie(token) });
+  }
+
+  if (method === "POST" && path === "/api/logout") {
+    const token = cookie(request, "__Host-capstify_session");
+    if (token && /^[a-f0-9]{64}$/.test(token)) {
+      await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(await digest(token)).run();
+    }
+    return json({ success: true }, 200, { "Set-Cookie": clearCookie() });
+  }
+
+  if (method === "GET" && path === "/api/me") {
+    const user = await currentUser(request, env);
+    if (!user) return json({ success: false }, 401);
+    return json({ success: true, user: { name: user.name, username: user.username } });
+  }
+
+  const user = await currentUser(request, env);
+  if (!user) {
+    return json({ success: false, message: "Sesi login berakhir. Silakan login kembali." }, 401);
+  }
+
+  if (method === "GET" && path === "/api/dashboard") {
+    const s = await dashboardStats(env);
+    return json({
+      success: true,
+      stats: {
+        ordersToday: Number(s.orders_today || 0),
+        totalProducts: Number(s.total_products || 0),
+        totalStock: Number(s.total_stock || 0),
+        pendingShipments: Number(s.pending || 0),
+        revenueToday: Number(s.revenue || 0)
+      }
+    });
+  }
+
+  if (method === "GET" && path === "/api/products") {
+    const result = await env.DB.prepare(`
+      SELECT id, sku, name, variant, price, stock, created_at
+      FROM products ORDER BY id DESC
+    `).all();
+    return json({ success: true, products: result.results || [] });
+  }
+
+  if (method === "POST" && path === "/api/products") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+    const p = validProduct(b);
+    if (p.error) return json({ success: false, message: p.error }, 400);
+
+    try {
+      const result = await env.DB.prepare(`
+        INSERT INTO products (sku, name, variant, price, stock)
+        VALUES (?, ?, ?, ?, ?)
+      `).bind(p.sku, p.name, p.variant, p.price, p.stock).run();
+
+      const id = Number(result.meta?.last_row_id || 0);
+      const statements = [
+        env.DB.prepare(`
+          INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+          VALUES (?, 'create', 'product', ?, ?)
+        `).bind(user.id, id || null, `Menambahkan produk ${p.sku}`)
+      ];
+      if (p.stock > 0 && id) {
+        statements.push(env.DB.prepare(`
+          INSERT INTO stock_movements
+            (product_id, movement_type, quantity, reference, notes)
+          VALUES (?, 'in', ?, 'STOK AWAL', 'Stok awal saat produk dibuat')
+        `).bind(id, p.stock));
+      }
+      if (statements.length) await env.DB.batch(statements);
+      return json({ success: true, message: "Produk berhasil ditambahkan." }, 201);
+    } catch (e) {
+      if (String(e).toLowerCase().includes("unique")) {
+        return json({ success: false, message: "SKU sudah digunakan produk lain." }, 409);
+      }
+      console.error(e);
+      return json({ success: false, message: "Gagal menyimpan produk." }, 500);
+    }
+  }
+
+  const productMatch = path.match(/^\/api\/products\/(\d+)$/);
+  if (productMatch) {
+    const id = Number(productMatch[1]);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return json({ success: false, message: "ID produk tidak valid." }, 400);
+    }
+
+    if (method === "PUT") {
+      const b = await readBody(request);
+      if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+      const p = validProduct(b);
+      if (p.error) return json({ success: false, message: p.error }, 400);
+      const old = await env.DB.prepare("SELECT id, stock FROM products WHERE id = ?")
+        .bind(id).first();
+      if (!old) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
+      const delta = p.stock - Number(old.stock);
+
+      try {
+        const statements = [
+          env.DB.prepare(`
+            UPDATE products SET sku = ?, name = ?, variant = ?, price = ?, stock = ?
+            WHERE id = ?
+          `).bind(p.sku, p.name, p.variant, p.price, p.stock, id)
+        ];
+        if (delta !== 0) {
+          statements.push(env.DB.prepare(`
+            INSERT INTO stock_movements
+              (product_id, movement_type, quantity, reference, notes)
+            VALUES (?, ?, ?, 'EDIT PRODUK', 'Penyesuaian stok melalui modul produk')
+          `).bind(id, delta > 0 ? "in" : "out", Math.abs(delta)));
+        }
+        statements.push(env.DB.prepare(`
+          INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+          VALUES (?, 'update', 'product', ?, ?)
+        `).bind(user.id, id, `Memperbarui produk ${p.sku}`));
+        await env.DB.batch(statements);
+        return json({ success: true, message: "Produk berhasil diperbarui." });
+      } catch (e) {
+        if (String(e).toLowerCase().includes("unique")) {
+          return json({ success: false, message: "SKU sudah digunakan produk lain." }, 409);
+        }
+        console.error(e);
+        return json({ success: false, message: "Gagal memperbarui produk." }, 500);
+      }
+    }
+
+    if (method === "DELETE") {
+      const product = await env.DB.prepare("SELECT id, sku FROM products WHERE id = ?")
+        .bind(id).first();
+      if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
+      const used = await env.DB.prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM order_items WHERE product_id = ?) AS orders,
+          (SELECT COUNT(*) FROM stock_movements WHERE product_id = ?) AS movements
+      `).bind(id, id).first();
+      if (Number(used.orders) > 0 || Number(used.movements) > 0) {
+        return json({
+          success: false,
+          message: "Produk memiliki riwayat transaksi atau pergerakan stok, jadi tidak bisa dihapus."
+        }, 409);
+      }
+      await env.DB.batch([
+        env.DB.prepare(`
+          INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+          VALUES (?, 'delete', 'product', ?, ?)
+        `).bind(user.id, id, `Menghapus produk ${product.sku}`),
+        env.DB.prepare("DELETE FROM products WHERE id = ?").bind(id)
+      ]);
+      return json({ success: true, message: "Produk berhasil dihapus." });
+    }
+  }
+
+  if (method === "POST" && path === "/api/stock-set") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+    const id = Number(b.productId), target = Number(b.stock);
+    const notes = typeof b.notes === "string" ? b.notes.trim().slice(0, 250) : "";
+    if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(target) || target < 0 || target > 1000000000)
+      return json({ success: false, message: "Produk atau jumlah stok tidak valid." }, 400);
+    const product = await env.DB.prepare("SELECT id, sku, stock FROM products WHERE id = ?").bind(id).first();
+    if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
+    const oldStock = Number(product.stock), delta = target - oldStock;
+    if (delta === 0) return json({ success: true, message: "Stok sudah sesuai. Tidak ada perubahan." });
+    await env.DB.batch([
+      env.DB.prepare("UPDATE products SET stock = ? WHERE id = ?").bind(target, id),
+      env.DB.prepare(`INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes) VALUES (?, ?, ?, 'ATUR STOK', ?)`)
+        .bind(id, delta > 0 ? "in" : "out", Math.abs(delta), notes || `Stok fisik disesuaikan dari ${oldStock} menjadi ${target}`),
+      env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'stock_set', 'product', ?, ?)`)
+        .bind(user.id, id, `Atur stok ${product.sku}: ${oldStock} menjadi ${target}`)
+    ]);
+    return json({ success: true, message: `Stok ${product.sku} berhasil diatur menjadi ${target}.` });
+  }
+
+  if (method === "GET" && path === "/api/orders") {
+    const result = await env.DB.prepare(`
+      SELECT o.id, o.order_number, o.platform, o.customer_name, o.total_amount,
+             o.payment_status, o.order_status, o.created_at,
+             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
+      FROM orders o ORDER BY o.id DESC LIMIT 300
+    `).all();
+    return json({ success: true, orders: result.results || [] });
+  }
+
+  if (method === "POST" && path === "/api/orders") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+    const orderNumber = typeof b.orderNumber === "string" ? b.orderNumber.trim().slice(0, 80) : "";
+    const platform = typeof b.platform === "string" ? b.platform.trim() : "";
+    const customer = typeof b.customerName === "string" ? b.customerName.trim().slice(0, 150) : "";
+    const payment = typeof b.paymentStatus === "string" ? b.paymentStatus : "unpaid";
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (!orderNumber || !["Website", "TikTok Shop", "Shopee"].includes(platform) || !items.length || items.length > 30 || !["unpaid", "paid"].includes(payment))
+      return json({ success: false, message: "Nomor pesanan, platform, pembayaran, dan minimal satu produk wajib diisi." }, 400);
+    let total = 0; const normalized = [];
+    for (const item of items) {
+      const productId = Number(item.productId), qty = Number(item.quantity);
+      if (!Number.isSafeInteger(productId) || productId < 1 || !Number.isSafeInteger(qty) || qty < 1 || qty > 100000) return json({ success: false, message: "Produk atau jumlah item tidak valid." }, 400);
+      const product = await env.DB.prepare("SELECT id, sku, name, variant, price FROM products WHERE id = ?").bind(productId).first();
+      if (!product) return json({ success: false, message: "Salah satu produk tidak ditemukan." }, 404);
+      const price = Number(product.price), subtotal = price * qty;
+      total += subtotal;
+      normalized.push({ product, qty, price, subtotal });
+    }
+    if (!Number.isSafeInteger(total) || total > 1000000000000) return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+    try {
+      const created = await env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, total_amount, payment_status, order_status) VALUES (?, ?, ?, ?, ?, 'new')`)
+        .bind(orderNumber, platform, customer, total, payment).run();
+      const orderId = Number(created.meta?.last_row_id || 0);
+      const statements = normalized.map(x => env.DB.prepare(`INSERT INTO order_items (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(orderId, x.product.id, x.product.sku, x.product.name, x.product.variant || "", x.qty, x.price, x.subtotal));
+      statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'create', 'order', ?, ?)`)
+        .bind(user.id, orderId, `Mencatat pesanan ${orderNumber} dari ${platform}`));
+      await env.DB.batch(statements);
+      return json({ success: true, message: "Pesanan berhasil dicatat. Stok belum berubah sampai pesanan diproses." }, 201);
+    } catch (e) {
+      if (String(e).toLowerCase().includes("unique")) return json({ success: false, message: "Nomor pesanan sudah pernah digunakan." }, 409);
+      console.error(e); return json({ success: false, message: "Gagal menyimpan pesanan." }, 500);
+    }
+  }
+
+  const orderStatusMatch = path.match(/^\/api\/orders\/(\d+)\/status$/);
+  if (method === "POST" && orderStatusMatch) {
+    const orderId = Number(orderStatusMatch[1]), b = await readBody(request);
+    const nextStatus = b?.status;
+    if (!Number.isSafeInteger(orderId) || orderId < 1 || !["processing", "shipped", "delivered", "cancelled"].includes(nextStatus))
+      return json({ success: false, message: "Status pesanan tidak valid." }, 400);
+    const order = await env.DB.prepare("SELECT id, order_number, order_status FROM orders WHERE id = ?").bind(orderId).first();
+    if (!order) return json({ success: false, message: "Pesanan tidak ditemukan." }, 404);
+    const oldStatus = String(order.order_status || "new").toLowerCase();
+    if (oldStatus === nextStatus) return json({ success: true, message: "Status pesanan tidak berubah." });
+    if (["cancelled", "delivered"].includes(oldStatus)) return json({ success: false, message: "Pesanan yang sudah dibatalkan atau selesai tidak dapat diubah." }, 400);
+    const items = await env.DB.prepare("SELECT product_id, sku, quantity FROM order_items WHERE order_id = ?").bind(orderId).all();
+    const rows = items.results || [];
+    const stockMap = new Map();
+    for (const item of rows) {
+      const key = Number(item.product_id);
+      const existing = stockMap.get(key) || { product_id: key, sku: item.sku, quantity: 0 };
+      existing.quantity += Number(item.quantity);
+      stockMap.set(key, existing);
+    }
+    const stockRows = Array.from(stockMap.values());
+    const wasProcessed = ["processing", "shipped"].includes(oldStatus);
+    const willProcess = ["processing", "shipped", "delivered"].includes(nextStatus);
+    const statements = [];
+    if (!wasProcessed && willProcess) {
+      for (const item of stockRows) {
+        const product = await env.DB.prepare("SELECT stock FROM products WHERE id = ?").bind(item.product_id).first();
+        if (!product || Number(product.stock) < Number(item.quantity)) return json({ success: false, message: `Stok ${item.sku} tidak mencukupi untuk memproses pesanan.` }, 400);
+      }
+      for (const item of stockRows) {
+        statements.push(env.DB.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?").bind(item.quantity, item.product_id, item.quantity));
+        statements.push(env.DB.prepare(`INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes) VALUES (?, 'out', ?, ?, ?)`)
+          .bind(item.product_id, item.quantity, order.order_number, `Stok keluar untuk pesanan ${order.order_number}`));
+      }
+    }
+    if (wasProcessed && nextStatus === "cancelled") {
+      for (const item of rows) {
+        statements.push(env.DB.prepare("UPDATE products SET stock = stock + ? WHERE id = ?").bind(item.quantity, item.product_id));
+        statements.push(env.DB.prepare(`INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes) VALUES (?, 'in', ?, ?, ?)`)
+          .bind(item.product_id, item.quantity, order.order_number, `Pengembalian stok pesanan ${order.order_number} dibatalkan`));
+      }
+    }
+    statements.push(env.DB.prepare("UPDATE orders SET order_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(nextStatus, orderId));
+    statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'update_status', 'order', ?, ?)`)
+      .bind(user.id, orderId, `Status pesanan ${order.order_number}: ${oldStatus} menjadi ${nextStatus}`));
+    await env.DB.batch(statements);
+    return json({ success: true, message: nextStatus === "cancelled" && wasProcessed ? "Pesanan dibatalkan dan stok dikembalikan." : "Status pesanan diperbarui." });
+  }
+
+  if (method === "GET" && path === "/api/reports") {
+    const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
+    if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
+      return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
+    const result = await env.DB.prepare(`SELECT o.order_number, o.created_at, o.platform, o.customer_name, o.total_amount, o.payment_status, o.order_status, oi.sku, oi.product_name, oi.variant, oi.quantity, oi.unit_price, oi.subtotal FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id WHERE date(o.created_at, '+7 hours') BETWEEN ? AND ? ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
+    const rows = result.results || [];
+    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE date(created_at, '+7 hours') BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
+    return json({ success: true, from, to, summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0) }, rows });
+  }
+
+  if (method === "GET" && path === "/api/stock-movements") {
+    const result = await env.DB.prepare(`
+      SELECT sm.id, sm.product_id, p.sku, p.name, p.variant,
+             sm.movement_type, sm.quantity, sm.reference, sm.notes, sm.created_at
+      FROM stock_movements sm
+      LEFT JOIN products p ON p.id = sm.product_id
+      ORDER BY sm.id DESC LIMIT 200
+    `).all();
+    return json({ success: true, movements: result.results || [] });
+  }
+
+  if (method === "POST" && path === "/api/stock-adjustments") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+    const id = Number(b.productId);
+    const qty = Number(b.quantity);
+    const type = b.type;
+    const reference = typeof b.reference === "string" ? b.reference.trim().slice(0, 80) : "PENYESUAIAN";
+    const notes = typeof b.notes === "string" ? b.notes.trim().slice(0, 250) : "";
+    if (!Number.isSafeInteger(id) || id < 1 ||
+        !Number.isSafeInteger(qty) || qty < 1 || qty > 1000000000 ||
+        !["in", "out"].includes(type)) {
+      return json({ success: false, message: "Data penyesuaian stok tidak valid." }, 400);
+    }
+    const product = await env.DB.prepare("SELECT id, stock, sku FROM products WHERE id = ?")
+      .bind(id).first();
+    if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
+    const nextStock = Number(product.stock) + (type === "in" ? qty : -qty);
+    if (nextStock < 0) return json({ success: false, message: "Stok tidak mencukupi." }, 400);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE products SET stock = ? WHERE id = ?").bind(nextStock, id),
+      env.DB.prepare(`
+        INSERT INTO stock_movements
+          (product_id, movement_type, quantity, reference, notes)
+        VALUES (?, ?, ?, ?, ?)
+      `).bind(id, type, qty, reference || "PENYESUAIAN", notes),
+      env.DB.prepare(`
+        INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+        VALUES (?, 'stock_adjustment', 'product', ?, ?)
+      `).bind(user.id, id, `Penyesuaian stok ${product.sku}: ${type === "in" ? "+" : "-"}${qty}`)
+    ]);
+    return json({ success: true, message: "Stok berhasil diperbarui." });
+  }
+
+  return json({ success: false, message: "Endpoint tidak ditemukan." }, 404);
+}
+
+const HTML = `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111116">
+<title>Capstify-Admin Z</title>
+<style>
+:root{color-scheme:dark;--bg:#111116;--panel:#1b1b22;--line:#30303a;--muted:#9998a8;--text:#f1f0f5;--accent:#b9a5ed;--accent2:#302b3d;--danger:#e9a0a0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Arial,sans-serif}
+.hidden{display:none!important}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.auth-card{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px}
+.logo,.brand-icon{background:#333044;border-radius:15px;display:grid;place-items:center}
+.logo{width:50px;height:50px;font-size:25px;margin-bottom:22px}
+h1{font-size:23px;margin:0 0 9px}
+.sub{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 24px}
+label{display:block;font-size:12px;color:#c4c2ce;margin:15px 0 8px}
+input,select,textarea{width:100%;padding:13px;background:#121218;border:1px solid #393944;border-radius:10px;color:white;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+.primary{padding:12px 16px;border:0;border-radius:10px;background:var(--accent);color:#17131f;font-weight:bold}
+.full{width:100%;margin-top:22px}
+.secondary,.logout{border:1px solid #393944;background:#22222a;color:#d6d3df;padding:10px 13px;border-radius:9px;font-size:12px}
+.message{font-size:13px;line-height:1.5;margin-top:15px;color:var(--danger);min-height:18px}
+.app{display:flex;min-height:100vh}
+.sidebar{width:230px;background:#19191f;border-right:1px solid var(--line);padding:23px 15px;flex-shrink:0}
+.brand{display:flex;align-items:center;gap:11px;padding:4px 8px 25px}
+.brand-icon{width:40px;height:40px;font-size:21px}
+.brand strong{font-size:14px}.brand small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
+.nav-title{font-size:10px;color:#777684;padding:12px 10px 9px;letter-spacing:1px}
+.nav{width:100%;display:flex;gap:10px;text-align:left;padding:13px 12px;margin:3px 0;border:0;border-radius:10px;background:transparent;color:#aaa9b6;font-size:13px}
+.nav.active{background:var(--accent2);color:#e1d5ff}
+.main{flex:1;min-width:0;padding:28px}
+.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px}
+.header h1{font-size:23px}.header p{font-size:12px;color:var(--muted);margin:7px 0 0}
+.user-area{display:flex;align-items:center;gap:12px}.user-name{font-size:12px;color:#dedbe7}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
+.stat,.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.stat-icon{font-size:21px;margin-bottom:15px}.stat-label{font-size:12px;color:#aaa8b6}
+.stat-value{font-size:25px;font-weight:bold;margin-top:9px;overflow-wrap:anywhere}
+.stat-note{font-size:10px;color:#858392;margin-top:8px}
+.revenue{margin-top:15px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:19px}
+.revenue-label{font-size:12px;color:#aaa8b6}.revenue-value{font-size:24px;font-weight:bold;margin-top:10px}
+.bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:15px}
+.panel h3{font-size:13px;margin:0 0 12px}.panel p{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
+.section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:17px}
+.section-head h2{font-size:17px;margin:0}
+.toolbar{display:flex;gap:10px;margin-bottom:15px}.toolbar input{max-width:360px}
+.table-wrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:13px}
+table{width:100%;border-collapse:collapse;min-width:650px}
+th,td{text-align:left;padding:14px;border-bottom:1px solid var(--line);font-size:12px}
+th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
+.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #454452;border-radius:7px;background:#282731;color:#ddd;font-size:11px;margin-right:4px}
+.action.delete{color:var(--danger)}.empty{text-align:center;color:var(--muted);padding:35px}
+.modal-bg{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
+.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#1c1b23;border:1px solid #393744;border-radius:17px;padding:23px}
+.modal h2{font-size:18px;margin:0 0 17px}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
+.notice{font-size:12px;margin-top:12px;color:var(--danger);line-height:1.5;min-height:18px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:20;background:#302b3d;border:1px solid #51476a;padding:12px 17px;border-radius:12px;font-size:13px;box-shadow:0 8px 30px #0008;max-width:90vw}
+@media(max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){
+ .app{display:block}.sidebar{width:100%;padding:12px 13px;border-right:0;border-bottom:1px solid var(--line)}
+ .brand{padding:2px 5px 12px}.nav-title{display:none}.nav-list{display:flex;gap:5px;overflow-x:auto}
+ .nav{white-space:nowrap;width:auto;padding:10px;font-size:11px}.main{padding:21px 15px}
+ .header{align-items:flex-start}.header h1{font-size:20px}.user-name{display:none}
+ .stats{gap:9px}.stat{padding:14px}.stat-value{font-size:22px}
+ .bottom-grid{grid-template-columns:1fr}.section-head{align-items:flex-start}
+ .form-grid{grid-template-columns:1fr}.toolbar{flex-direction:column}.toolbar input{max-width:none}
+}
+</style>
+</head>
+<body>
+<div id="authWrap" class="auth-wrap">
+ <div class="auth-card">
+  <div class="logo">🧢</div>
+  <h1 id="authTitle">Capstify-Admin Z</h1>
+  <p id="authSubtitle" class="sub">Sales Management System · Private Workspace</p>
+  <form id="loginForm">
+   <label>Username</label><input id="loginUsername" autocomplete="username" required>
+   <label>Password</label><input id="loginPassword" type="password" autocomplete="current-password" required>
+   <button class="primary full" type="submit" id="loginButton">Masuk ke Dashboard</button>
+  </form>
+  <form id="setupForm" class="hidden">
+   <label>Nama</label><input id="setupName" required maxlength="80">
+   <label>Username</label><input id="setupUsername" required maxlength="30" autocomplete="username">
+   <label>Password (minimal 8 karakter)</label><input id="setupPassword" type="password" required minlength="8" autocomplete="new-password">
+   <label>Konfirmasi password</label><input id="setupConfirm" type="password" required minlength="8" autocomplete="new-password">
+   <label>Setup token</label><input id="setupToken" type="password" required autocomplete="off">
+   <button class="primary full" type="submit" id="setupButton">Buat Administrator</button>
+  </form>
+  <div id="authMessage" class="message" role="status"></div>
+ </div>
+</div>
+
+<div id="app" class="app hidden">
+ <aside class="sidebar">
+  <div class="brand"><div class="brand-icon">🧢</div><div><strong>Capstify-Admin Z</strong><small>PRIVATE WORKSPACE</small></div></div>
+  <div class="nav-title">MENU UTAMA</div>
+  <div class="nav-list">
+   <button class="nav active" data-page="dashboard">▦ Dashboard</button>
+   <button class="nav" data-page="products">▣ Produk & SKU</button>
+   <button class="nav" data-page="stock">⇄ Pergerakan Stok</button>
+   <button class="nav" data-page="orders">▤ Pesanan</button>
+   <button class="nav" data-page="reports">▧ Rekap</button>
+  </div>
+ </aside>
+ <main class="main">
+  <header class="header">
+   <div><h1 id="pageTitle">Dashboard</h1><p id="pageSubtitle">Ringkasan aktivitas operasional</p></div>
+   <div class="user-area"><span id="userName" class="user-name"></span><button id="logoutButton" class="logout" type="button">Keluar</button></div>
+  </header>
+
+  <section id="dashboardPage">
+   <div class="stats">
+    <div class="stat"><div class="stat-icon">🧾</div><div class="stat-label">Pesanan Hari Ini</div><div id="ordersToday" class="stat-value">—</div><div class="stat-note">Data pesanan masuk hari ini</div></div>
+    <div class="stat"><div class="stat-icon">🧢</div><div class="stat-label">Total Produk</div><div id="totalProducts" class="stat-value">—</div><div class="stat-note">Jumlah SKU terdaftar</div></div>
+    <div class="stat"><div class="stat-icon">📦</div><div class="stat-label">Total Stok</div><div id="totalStock" class="stat-value">—</div><div class="stat-note">Akumulasi stok produk</div></div>
+    <div class="stat"><div class="stat-icon">🚚</div><div class="stat-label">Pesanan Diproses</div><div id="pendingShipments" class="stat-value">—</div><div class="stat-note">Belum selesai / dibatalkan</div></div>
+   </div>
+   <div class="revenue"><div class="revenue-label">Omzet Hari Ini</div><div id="revenueToday" class="revenue-value">Rp0</div></div>
+   <div class="bottom-grid">
+    <div class="panel"><h3>Status Sistem</h3><p><span class="status">● Database terhubung</span><br><br>Data tersimpan di Cloudflare D1. Gunakan menu Produk & SKU untuk mengelola katalog dan stok.</p></div>
+    <div class="panel"><h3>Catatan Operasional</h3><p>Pastikan SKU dan varian produk sudah benar sebelum mencatat pesanan. Perubahan stok akan masuk ke riwayat pergerakan stok.</p></div>
+   </div>
+  </section>
+
+  <section id="productsPage" class="hidden">
+   <div class="section-head"><div><h2>Daftar Produk</h2><p class="muted">Kelola SKU, varian, harga, dan stok fisik.</p></div><button id="addProductButton" class="primary" type="button">＋ Tambah Produk</button></div>
+   <div class="toolbar"><input id="productSearch" type="search" placeholder="Cari SKU, nama, atau varian..."><button id="refreshProducts" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Nama Produk</th><th>Varian</th><th>Harga</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="productsBody"><tr><td colspan="6" class="empty">Memuat produk...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="stockPage" class="hidden">
+   <div class="section-head"><div><h2>Pergerakan Stok</h2><p class="muted">Riwayat stok masuk dan keluar.</p></div><div><button id="adjustStockButton" class="secondary" type="button">＋ Stok Masuk/Keluar</button> <button id="setStockButton" class="primary" type="button">⚙ Atur Stok Fisik</button></div></div>
+   <div class="toolbar"><button id="refreshStock" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>SKU</th><th>Produk</th><th>Jenis</th><th>Jumlah</th><th>Referensi</th><th>Catatan</th></tr></thead><tbody id="stockBody"><tr><td colspan="7" class="empty">Memuat riwayat...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="ordersPage" class="hidden">
+   <div class="section-head"><div><h2>Daftar Pesanan</h2><p class="muted">Catat pesanan dari tiga platform dan proses saat siap.</p></div><button id="addOrderButton" class="primary" type="button">＋ Catat Pesanan</button></div>
+   <div class="toolbar"><button id="refreshOrders" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>Nomor</th><th>Tanggal</th><th>Platform</th><th>Pelanggan</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="ordersBody"><tr><td colspan="7" class="empty">Memuat pesanan...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="reportsPage" class="hidden">
+   <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Unduh laporan berdasarkan periode.</p></div></div>
+   <div class="panel">
+    <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
+    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF (.pdf)</option><option value="jpg">Gambar (.jpg)</option></select></div></div>
+    <button id="downloadReport" class="primary" type="button" style="width:100%;margin-top:14px">⬇ Download Rekap</button>
+    <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
+   </div>
+  </section>
+ </main>
+</div>
+
+<div id="productModal" class="modal-bg hidden">
+ <div class="modal">
+  <h2 id="productModalTitle">Tambah Produk</h2>
+  <form id="productForm">
+   <div class="form-grid">
+    <div><label>SKU</label><input id="productSku" required maxlength="60" placeholder="Contoh: CAP-BLK-001"></div>
+    <div><label>Nama Produk</label><input id="productName" required maxlength="150" placeholder="Nama produk"></div>
+    <div><label>Varian</label><input id="productVariant" maxlength="100" placeholder="Warna / ukuran"></div>
+    <div><label>Harga (Rp)</label><input id="productPrice" type="number" min="0" step="1" required></div>
+    <div><label>Stok Fisik</label><input id="productStock" type="number" min="0" step="1" required></div>
+   </div>
+   <div id="productNotice" class="notice"></div>
+   <div class="modal-actions"><button id="cancelProduct" class="secondary" type="button">Batal</button><button id="saveProduct" class="primary" type="submit">Simpan Produk</button></div>
+  </form>
+ </div>
+</div>
+
+<div id="stockModal" class="modal-bg hidden">
+ <div class="modal">
+  <h2>Penyesuaian Stok</h2>
+  <form id="stockForm">
+   <label>Produk</label><select id="stockProduct" required><option value="">Pilih produk</option></select>
+   <div class="form-grid">
+    <div><label>Jenis</label><select id="stockType"><option value="in">Stok Masuk (+)</option><option value="out">Stok Keluar (-)</option></select></div>
+    <div><label>Jumlah</label><input id="stockQuantity" type="number" min="1" step="1" required></div>
+   </div>
+   <label>Referensi</label><input id="stockReference" maxlength="80" placeholder="Contoh: RESTOCK / KOREKSI">
+   <label>Catatan</label><textarea id="stockNotes" rows="2" maxlength="250"></textarea>
+   <div id="stockNotice" class="notice"></div>
+   <div class="modal-actions"><button id="cancelStock" class="secondary" type="button">Batal</button><button class="primary" type="submit" id="saveStock">Simpan Penyesuaian</button></div>
+  </form>
+ </div>
+</div>
+<div id="setStockModal" class="modal-bg hidden">
+ <div class="modal"><h2>Atur Stok Fisik</h2><form id="setStockForm">
+  <label>Produk</label><select id="setStockProduct" required><option value="">Pilih produk</option></select>
+  <label>Jumlah stok hasil hitung fisik</label><input id="setStockValue" type="number" min="0" step="1" required>
+  <label>Catatan (opsional)</label><textarea id="setStockNotes" rows="2" maxlength="250" placeholder="Contoh: Hasil stok opname"></textarea>
+  <div id="setStockNotice" class="notice"></div>
+  <div class="modal-actions"><button id="cancelSetStock" class="secondary" type="button">Batal</button><button id="saveSetStock" class="primary" type="submit">Simpan Stok Fisik</button></div>
+ </form></div>
+</div>
+<div id="orderModal" class="modal-bg hidden"><div class="modal"><h2>Catat Pesanan</h2><form id="orderForm">
+ <label>Nomor Pesanan</label><input id="orderNumber" required maxlength="80" placeholder="Nomor pesanan dari platform">
+ <div class="form-grid"><div><label>Platform</label><select id="orderPlatform"><option>Website</option><option>TikTok Shop</option><option>Shopee</option></select></div><div><label>Status Pembayaran</label><select id="orderPayment"><option value="unpaid">Belum dibayar</option><option value="paid">Sudah dibayar</option></select></div></div>
+ <label>Nama Pelanggan (opsional)</label><input id="orderCustomer" maxlength="150">
+ <div id="orderItems"><div class="order-item"><label>Produk</label><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required></div></div>
+ <button id="addOrderItem" class="secondary" type="button" style="margin-top:12px">＋ Tambah Produk</button>
+ <p class="muted" style="margin-top:12px">Stok belum berkurang saat pesanan dicatat. Stok berkurang ketika kamu menekan tombol Proses.</p>
+ <div id="orderNotice" class="notice"></div><div class="modal-actions"><button id="cancelOrder" class="secondary" type="button">Batal</button><button id="saveOrder" class="primary" type="submit">Simpan Pesanan</button></div>
+ </form></div></div>
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  let products = [];
+  let editingId = null;
+  let toastTimer = null;
+
+  const money = (n) => new Intl.NumberFormat("id-ID", {
+    style: "currency", currency: "IDR", maximumFractionDigits: 0
+  }).format(Number(n || 0));
+  const number = (n) => new Intl.NumberFormat("id-ID").format(Number(n || 0));
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[ch]));
+  const showToast = (message) => {
+    $("toast").textContent = message;
+    $("toast").classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $("toast").classList.add("hidden"), 2800);
+  };
+  const setAuthMessage = (message) => { $("authMessage").textContent = message || ""; };
+
+  async function apiFetch(path, options = {}) {
+    const response = await fetch(path, {
+      method: options.method || "GET",
+      credentials: "same-origin",
+      headers: options.body ? { "Content-Type": "application/json" } : {},
+      body: options.body ? JSON.stringify(options.body) : undefined
+    });
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error("Server mengirim respons yang tidak dapat dibaca."); }
+    if (!response.ok || data.success === false) {
+      if (response.status === 401 && path !== "/api/login" && path !== "/api/me") {
+        showAuth();
+      }
+      throw new Error(data.message || "Permintaan gagal.");
+    }
+    return data;
+  }
+
+  function showAuth() {
+    $("app").classList.add("hidden");
+    $("authWrap").classList.remove("hidden");
+    $("loginForm").classList.remove("hidden");
+    $("setupForm").classList.add("hidden");
+    setAuthMessage("Sesi berakhir. Silakan masuk kembali.");
+  }
+
+  async function initialize() {
+    try {
+      const status = await apiFetch("/api/setup-status");
+      if (status.setupRequired) {
+        $("loginForm").classList.add("hidden");
+        $("setupForm").classList.remove("hidden");
+        $("authTitle").textContent = "Buat Administrator";
+        $("authSubtitle").textContent = "Konfigurasi awal Capstify-Admin Z";
+        return;
+      }
+      try {
+        const me = await apiFetch("/api/me");
+        enterApp(me.user);
+      } catch {
+        $("loginForm").classList.remove("hidden");
+        $("setupForm").classList.add("hidden");
+      }
+    } catch (error) {
+      setAuthMessage(error.message);
+    }
+  }
+
+  function enterApp(user) {
+    $("authWrap").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    $("userName").textContent = user?.name || user?.username || "Administrator";
+    loadDashboard();
+  }
+
+  $("loginForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("loginButton");
+    button.disabled = true;
+    setAuthMessage("Memeriksa akun...");
+    try {
+      const result = await apiFetch("/api/login", {
+        method: "POST",
+        body: { username: $("loginUsername").value, password: $("loginPassword").value }
+      });
+      $("loginPassword").value = "";
+      setAuthMessage("");
+      enterApp(result.user);
+    } catch (error) {
+      setAuthMessage(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("setupForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("setupButton");
+    if ($("setupPassword").value !== $("setupConfirm").value) {
+      setAuthMessage("Konfirmasi password tidak sama.");
+      return;
+    }
+    button.disabled = true;
+    setAuthMessage("Membuat akun administrator...");
+    try {
+      const result = await apiFetch("/api/setup", {
+        method: "POST",
+        body: {
+          name: $("setupName").value,
+          username: $("setupUsername").value,
+          password: $("setupPassword").value,
+          setupToken: $("setupToken").value
+        }
+      });
+      $("setupForm").classList.add("hidden");
+      $("loginForm").classList.remove("hidden");
+      $("authTitle").textContent = "Capstify-Admin Z";
+      $("authSubtitle").textContent = "Akun berhasil dibuat. Silakan login.";
+      $("loginUsername").value = $("setupUsername").value;
+      $("setupPassword").value = "";
+      $("setupConfirm").value = "";
+      $("setupToken").value = "";
+      setAuthMessage(result.message);
+    } catch (error) {
+      setAuthMessage(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("logoutButton").addEventListener("click", async () => {
+    try { await apiFetch("/api/logout", { method: "POST", body: {} }); }
+    catch (_) {}
+    showAuth();
+  });
+
+  async function loadDashboard() {
+    try {
+      const data = await apiFetch("/api/dashboard");
+      const s = data.stats;
+      $("ordersToday").textContent = number(s.ordersToday);
+      $("totalProducts").textContent = number(s.totalProducts);
+      $("totalStock").textContent = number(s.totalStock);
+      $("pendingShipments").textContent = number(s.pendingShipments);
+      $("revenueToday").textContent = money(s.revenueToday);
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  function setPage(page) {
+    const pages = ["dashboard", "products", "stock", "orders", "reports"];
+    if (!pages.includes(page)) return;
+    pages.forEach(name => $(name + "Page").classList.toggle("hidden", name !== page));
+    document.querySelectorAll(".nav").forEach(button => {
+      button.classList.toggle("active", button.dataset.page === page);
+    });
+    const titles = {
+      dashboard: ["Dashboard", "Ringkasan aktivitas operasional"],
+      products: ["Produk & SKU", "Kelola katalog dan stok fisik"],
+      stock: ["Pergerakan Stok", "Riwayat stok masuk dan keluar"],
+      orders: ["Pesanan", "Catat dan proses pesanan dari semua platform"],
+      reports: ["Rekap Penjualan", "Unduh laporan harian, mingguan, atau bulanan"]
+    };
+    $("pageTitle").textContent = titles[page][0];
+    $("pageSubtitle").textContent = titles[page][1];
+    if (page === "dashboard") loadDashboard();
+    if (page === "products") loadProducts();
+    if (page === "stock") loadStockMovements();
+    if (page === "orders") loadOrders();
+    if (page === "reports") updateReportRange();
+  }
+
+  document.querySelectorAll(".nav").forEach(button => {
+    button.addEventListener("click", () => setPage(button.dataset.page));
+  });
+
+  async function loadProducts() {
+    $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">Memuat produk...</td></tr>';
+    try {
+      const data = await apiFetch("/api/products");
+      products = data.products || [];
+      renderProducts();
+    } catch (error) {
+      $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">' + escapeHtml(error.message) + '</td></tr>';
+    }
+  }
+
+  function renderProducts() {
+    const query = $("productSearch").value.trim().toLowerCase();
+    const filtered = products.filter(p =>
+      [p.sku, p.name, p.variant].some(v => String(v || "").toLowerCase().includes(query))
+    );
+    if (!filtered.length) {
+      $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">Belum ada produk yang cocok.</td></tr>';
+      return;
+    }
+    $("productsBody").innerHTML = filtered.map(p => \`
+      <tr>
+        <td><strong>\${escapeHtml(p.sku)}</strong></td>
+        <td>\${escapeHtml(p.name)}</td>
+        <td>\${escapeHtml(p.variant || "-")}</td>
+        <td>\${money(p.price)}</td>
+        <td>\${number(p.stock)}</td>
+        <td>
+          <button class="action" data-edit="\${Number(p.id)}" type="button">Edit</button>
+          <button class="action delete" data-delete="\${Number(p.id)}" type="button">Hapus</button>
+        </td>
+      </tr>\`).join("");
+    $("productsBody").querySelectorAll("[data-edit]").forEach(button => {
+      button.addEventListener("click", () => openProductModal(Number(button.dataset.edit)));
+    });
+    $("productsBody").querySelectorAll("[data-delete]").forEach(button => {
+      button.addEventListener("click", () => deleteProduct(Number(button.dataset.delete)));
+    });
+  }
+
+  $("productSearch").addEventListener("input", renderProducts);
+  $("refreshProducts").addEventListener("click", loadProducts);
+  $("addProductButton").addEventListener("click", () => openProductModal());
+
+  function openProductModal(id = null) {
+    editingId = id;
+    $("productForm").reset();
+    $("productNotice").textContent = "";
+    const product = id ? products.find(p => Number(p.id) === id) : null;
+    $("productModalTitle").textContent = product ? "Edit Produk" : "Tambah Produk";
+    $("productSku").value = product?.sku || "";
+    $("productName").value = product?.name || "";
+    $("productVariant").value = product?.variant || "";
+    $("productPrice").value = product?.price ?? 0;
+    $("productStock").value = product?.stock ?? 0;
+    $("productModal").classList.remove("hidden");
+  }
+
+  function closeProductModal() {
+    $("productModal").classList.add("hidden");
+    editingId = null;
+  }
+  $("cancelProduct").addEventListener("click", closeProductModal);
+  $("productModal").addEventListener("click", event => {
+    if (event.target === $("productModal")) closeProductModal();
+  });
+
+  $("productForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = $("saveProduct");
+    button.disabled = true;
+    $("productNotice").textContent = "";
+    const body = {
+      sku: $("productSku").value,
+      name: $("productName").value,
+      variant: $("productVariant").value,
+      price: Number($("productPrice").value),
+      stock: Number($("productStock").value)
+    };
+    try {
+      const path = editingId ? "/api/products/" + editingId : "/api/products";
+      await apiFetch(path, { method: editingId ? "PUT" : "POST", body });
+      closeProductModal();
+      showToast(editingId ? "Produk berhasil diperbarui." : "Produk berhasil ditambahkan.");
+      await loadProducts();
+      await loadDashboard();
+    } catch (error) {
+      $("productNotice").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  async function deleteProduct(id) {
+    const product = products.find(p => Number(p.id) === id);
+    if (!product) return;
+    if (!confirm("Hapus produk " + product.sku + "?\\nTindakan ini tidak dapat dibatalkan.")) return;
+    try {
+      const result = await apiFetch("/api/products/" + id, { method: "DELETE" });
+      showToast(result.message || "Produk dihapus.");
+      await loadProducts();
+      await loadDashboard();
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  async function loadStockMovements() {
+    $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Memuat riwayat...</td></tr>';
+    try {
+      const data = await apiFetch("/api/stock-movements");
+      const rows = data.movements || [];
+      if (!rows.length) {
+        $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Belum ada pergerakan stok.</td></tr>';
+        return;
+      }
+      $("stockBody").innerHTML = rows.map(row => {
+        const incoming = row.movement_type === "in";
+        const date = row.created_at ? new Date(row.created_at).toLocaleString("id-ID") : "-";
+        return \`<tr>
+          <td>\${escapeHtml(date)}</td>
+          <td><strong>\${escapeHtml(row.sku || "-")}</strong></td>
+          <td>\${escapeHtml(row.name || "-")} \${escapeHtml(row.variant || "")}</td>
+          <td>\${incoming ? "Masuk" : "Keluar"}</td>
+          <td>\${incoming ? "+" : "-"}\${number(row.quantity)}</td>
+          <td>\${escapeHtml(row.reference || "-")}</td>
+          <td>\${escapeHtml(row.notes || "-")}</td>
+        </tr>\`;
+      }).join("");
+    } catch (error) {
+      $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">' + escapeHtml(error.message) + '</td></tr>';
+    }
+  }
+
+  $("refreshStock").addEventListener("click", loadStockMovements);
+  $("adjustStockButton").addEventListener("click", async () => {
+    try {
+      const data = await apiFetch("/api/products");
+      products = data.products || [];
+      if (!products.length) {
+        showToast("Tambahkan produk terlebih dahulu.");
+        return;
+      }
+      $("stockProduct").innerHTML = '<option value="">Pilih produk</option>' +
+        products.map(p => \`<option value="\${Number(p.id)}">\${escapeHtml(p.sku)} — \${escapeHtml(p.name)} (stok \${number(p.stock)})</option>\`).join("");
+      $("stockForm").reset();
+      $("stockNotice").textContent = "";
+      $("stockModal").classList.remove("hidden");
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  function closeStockModal() { $("stockModal").classList.add("hidden"); }
+  $("cancelStock").addEventListener("click", closeStockModal);
+  $("stockModal").addEventListener("click", event => {
+    if (event.target === $("stockModal")) closeStockModal();
+  });
+
+  $("stockForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = $("saveStock");
+    button.disabled = true;
+    $("stockNotice").textContent = "";
+    try {
+      const result = await apiFetch("/api/stock-adjustments", {
+        method: "POST",
+        body: {
+          productId: Number($("stockProduct").value),
+          type: $("stockType").value,
+          quantity: Number($("stockQuantity").value),
+          reference: $("stockReference").value,
+          notes: $("stockNotes").value
+        }
+      });
+      closeStockModal();
+      showToast(result.message || "Stok diperbarui.");
+      await loadStockMovements();
+      await loadDashboard();
+    } catch (error) {
+      $("stockNotice").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  async function populateProductSelect(select) {
+    const data = await apiFetch("/api/products"); products = data.products || [];
+    select.innerHTML = '<option value="">Pilih produk</option>' + products.map(p => \`<option value="\${Number(p.id)}">\${escapeHtml(p.sku)} — \${escapeHtml(p.name)} (stok \${number(p.stock)})</option>\`).join("");
+  }
+
+  $("setStockButton").addEventListener("click", async () => {
+    try { await populateProductSelect($("setStockProduct")); $("setStockForm").reset(); $("setStockNotice").textContent=""; $("setStockModal").classList.remove("hidden"); }
+    catch(e){ showToast(e.message); }
+  });
+  function closeSetStock(){ $("setStockModal").classList.add("hidden"); }
+  $("cancelSetStock").addEventListener("click", closeSetStock);
+  $("setStockModal").addEventListener("click",e=>{if(e.target===$("setStockModal"))closeSetStock();});
+  $("setStockForm").addEventListener("submit",async e=>{
+    e.preventDefault(); const btn=$("saveSetStock"); btn.disabled=true; $("setStockNotice").textContent="";
+    try { const r=await apiFetch("/api/stock-set",{method:"POST",body:{productId:Number($("setStockProduct").value),stock:Number($("setStockValue").value),notes:$("setStockNotes").value}}); closeSetStock(); showToast(r.message); await loadProducts(); await loadStockMovements(); await loadDashboard(); }
+    catch(err){ $("setStockNotice").textContent=err.message; } finally{btn.disabled=false;}
+  });
+
+  async function loadOrders(){
+    $("ordersBody").innerHTML='<tr><td colspan="7" class="empty">Memuat pesanan...</td></tr>';
+    try{const d=await apiFetch("/api/orders"); const rows=d.orders||[];
+      if(!rows.length){$("ordersBody").innerHTML='<tr><td colspan="7" class="empty">Belum ada pesanan. Tekan Catat Pesanan untuk mulai.</td></tr>';return;}
+      $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Baru",processing:"Diproses",shipped:"Dikirim",delivered:"Selesai",cancelled:"Dibatalkan"}[status]||status; const date=o.created_at?new Date(o.created_at).toLocaleString("id-ID"):"-"; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td>\${escapeHtml(o.customer_name||"-")}</td><td>\${money(o.total_amount)}</td><td>\${label}</td><td>\${status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:"-"}</td></tr>\`;}).join("");
+      const bind=(sel,status,confirmText)=>$("ordersBody").querySelectorAll(sel).forEach(btn=>btn.addEventListener("click",()=>changeOrderStatus(Number(btn.dataset[sel.slice(6,-1)]),status,confirmText)));
+      $("ordersBody").querySelectorAll("[data-process]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.process),"processing","Proses pesanan ini? Stok akan otomatis berkurang.")));
+      $("ordersBody").querySelectorAll("[data-ship]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.ship),"shipped","Tandai pesanan sudah dikirim?")));
+      $("ordersBody").querySelectorAll("[data-done]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.done),"delivered","Tandai pesanan selesai?")));
+      $("ordersBody").querySelectorAll("[data-cancel]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.cancel),"cancelled","Batalkan pesanan? Jika sudah diproses, stok akan dikembalikan.")));
+    }catch(e){$("ordersBody").innerHTML=\`<tr><td colspan="7" class="empty">\${escapeHtml(e.message)}</td></tr>\`;}
+  }
+  async function changeOrderStatus(id,status,question){if(!confirm(question))return;try{const r=await apiFetch(\`/api/orders/\${id}/status\`,{method:"POST",body:{status}});showToast(r.message);await loadOrders();await loadDashboard();await loadProducts();await loadStockMovements();}catch(e){showToast(e.message);}}
+  $("refreshOrders").addEventListener("click",loadOrders);
+  $("addOrderButton").addEventListener("click",async()=>{try{const wrap=$("orderItems");wrap.innerHTML='<div class="order-item"><label>Produk</label><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required></div>';await populateProductSelect(wrap.querySelector("select"));$("orderForm").reset();await populateProductSelect(wrap.querySelector("select"));$("orderNotice").textContent="";$("orderModal").classList.remove("hidden");}catch(e){showToast(e.message);}});
+  $("addOrderItem").addEventListener("click",async()=>{const div=document.createElement("div");div.className="order-item";div.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><label>Produk tambahan</label><button type="button" class="action delete remove-item">Hapus</button></div><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required>';$("orderItems").appendChild(div);div.querySelector(".remove-item").addEventListener("click",()=>div.remove());try{await populateProductSelect(div.querySelector("select"));}catch(e){showToast(e.message);}});
+  function closeOrder(){$("orderModal").classList.add("hidden");}
+  $("cancelOrder").addEventListener("click",closeOrder); $("orderModal").addEventListener("click",e=>{if(e.target===$("orderModal"))closeOrder();});
+  $("orderForm").addEventListener("submit",async e=>{e.preventDefault();const btn=$("saveOrder");btn.disabled=true;$("orderNotice").textContent="";const items=[...document.querySelectorAll("#orderItems .order-item")].map(x=>({productId:Number(x.querySelector(".order-product").value),quantity:Number(x.querySelector(".order-quantity").value)}));try{const r=await apiFetch("/api/orders",{method:"POST",body:{orderNumber:$("orderNumber").value,platform:$("orderPlatform").value,paymentStatus:$("orderPayment").value,customerName:$("orderCustomer").value,items}});closeOrder();showToast(r.message);await loadOrders();await loadDashboard();}catch(err){$("orderNotice").textContent=err.message;}finally{btn.disabled=false;}});
+
+  function dateOnly(d){return \`\${d.getFullYear()}-\${String(d.getMonth()+1).padStart(2,"0")}-\${String(d.getDate()).padStart(2,"0")}\`;}
+  function reportDates(){const raw=$("reportDate").value||dateOnly(new Date());const d=new Date(raw+"T12:00:00");let from,to;const period=$("reportPeriod").value;if(period==="monthly"){from=new Date(d.getFullYear(),d.getMonth(),1);to=new Date(d.getFullYear(),d.getMonth()+1,0);}else if(period==="weekly"){const day=(d.getDay()+6)%7;from=new Date(d);from.setDate(d.getDate()-day);to=new Date(from);to.setDate(from.getDate()+6);}else{from=new Date(d);to=new Date(d);}return {from:dateOnly(from),to:dateOnly(to)};}
+  function updateReportRange(){if(!$('reportDate').value)$('reportDate').value=dateOnly(new Date());const r=reportDates();$('reportRange').textContent=\`Periode: \${r.from} sampai \${r.to}\`;}
+  $("reportPeriod").addEventListener("change",updateReportRange);$("reportDate").addEventListener("change",updateReportRange);
+  function downloadBlob(blob, filename){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
+  function reportTableRows(rows){return rows.map(x=>[x.order_number||"-",x.created_at?new Date(x.created_at).toLocaleString("id-ID"):"-",x.platform||"-",x.customer_name||"-",money(x.total_amount),x.payment_status||"-",x.order_status||"-",x.sku||"-",x.product_name||"-",x.variant||"-",number(x.quantity),money(x.unit_price),money(x.subtotal)]);}
+  function buildReportVisual(range,data){
+    const wrap=document.createElement("div");wrap.style.cssText="position:fixed;left:-10000px;top:0;width:1100px;padding:42px;background:#111827;color:#f8fafc;font-family:Arial,sans-serif;z-index:-1";
+    const rows=reportTableRows(data.rows||[]);
+    wrap.innerHTML=\`<div style="background:#172033;border:1px solid #334155;border-radius:18px;padding:30px"><div style="font-size:13px;letter-spacing:3px;color:#a5b4fc;font-weight:bold">CAPSTIFY-ADMIN Z</div><h1 style="font-size:34px;margin:12px 0 5px">Laporan Penjualan</h1><div style="color:#cbd5e1;font-size:16px">Periode \${range.from} sampai \${range.to}</div><div style="display:flex;gap:16px;margin:25px 0"><div style="flex:1;background:#0f172a;border-radius:12px;padding:20px"><div style="color:#94a3b8;font-size:14px">JUMLAH PESANAN</div><div style="font-size:30px;font-weight:bold;margin-top:8px">\${number(data.summary.orderCount)}</div></div><div style="flex:1;background:#0f172a;border-radius:12px;padding:20px"><div style="color:#94a3b8;font-size:14px">TOTAL OMZET</div><div style="font-size:30px;font-weight:bold;margin-top:8px">\${money(data.summary.revenue)}</div></div></div><div style="font-size:12px;color:#94a3b8;margin-bottom:12px">Omzet tidak termasuk pesanan yang dibatalkan. Rincian per baris produk.</div><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:#334155"><th style="padding:10px;text-align:left">No. Pesanan</th><th style="padding:10px;text-align:left">Tanggal</th><th style="padding:10px;text-align:left">Platform</th><th style="padding:10px;text-align:left">Pelanggan</th><th style="padding:10px;text-align:right">Total</th><th style="padding:10px;text-align:left">Status</th><th style="padding:10px;text-align:left">SKU / Produk</th><th style="padding:10px;text-align:right">Qty</th><th style="padding:10px;text-align:right">Subtotal</th></tr></thead><tbody>\${(data.rows||[]).map((x,i)=>\`<tr style="background:\${i%2?'#1e293b':'#0f172a'}"><td style="padding:9px;border-bottom:1px solid #334155">\${escapeHtml(x.order_number||'-')}</td><td style="padding:9px;border-bottom:1px solid #334155">\${escapeHtml(x.created_at?new Date(x.created_at).toLocaleDateString('id-ID'):'-')}</td><td style="padding:9px;border-bottom:1px solid #334155">\${escapeHtml(x.platform||'-')}</td><td style="padding:9px;border-bottom:1px solid #334155">\${escapeHtml(x.customer_name||'-')}</td><td style="padding:9px;text-align:right;border-bottom:1px solid #334155">\${money(x.total_amount)}</td><td style="padding:9px;border-bottom:1px solid #334155">\${escapeHtml(x.order_status||'-')}</td><td style="padding:9px;border-bottom:1px solid #334155">\${escapeHtml((x.sku||'-')+' / '+(x.product_name||'-'))}</td><td style="padding:9px;text-align:right;border-bottom:1px solid #334155">\${number(x.quantity)}</td><td style="padding:9px;text-align:right;border-bottom:1px solid #334155">\${money(x.subtotal)}</td></tr>\`).join('')}</tbody></table><div style="margin-top:24px;color:#94a3b8;font-size:11px">Dibuat melalui Capstify-Admin Z</div></div>\`;
+    document.body.appendChild(wrap);return wrap;
+  }
+  $("downloadReport").addEventListener("click",async()=>{
+    const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
+    try{
+      const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
+      $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (tidak termasuk pesanan batal): \${money(d.summary.revenue)}\`;
+      const filename=\`Rekap-Capstify-\${range.from}-\${range.to}\`;
+      if(format==="xlsx"){
+        const rows=[["Nomor Pesanan","Tanggal","Platform","Pelanggan","Total Pesanan","Pembayaran","Status Pesanan","SKU","Produk","Varian","Jumlah","Harga Satuan","Subtotal"]];
+        for(const x of d.rows)rows.push([x.order_number,x.created_at,x.platform,x.customer_name,x.total_amount,x.payment_status,x.order_status,x.sku,x.product_name,x.variant,x.quantity,x.unit_price,x.subtotal]);
+        if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet lalu coba lagi.");
+        const ws=XLSX.utils.aoa_to_sheet(rows);ws["!cols"]=[{wch:22},{wch:22},{wch:16},{wch:22},{wch:16},{wch:16},{wch:18},{wch:18},{wch:26},{wch:18},{wch:10},{wch:16},{wch:16}];
+        const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Rekap Penjualan");XLSX.writeFile(wb,filename+".xlsx");showToast("Rekap Excel berhasil diunduh.");
+      }else if(format==="pdf"){
+        if(!window.jspdf?.jsPDF)throw new Error("Library PDF tidak termuat. Periksa koneksi internet lalu coba lagi.");
+        const {jsPDF}=window.jspdf;const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
+        doc.setFillColor(17,24,39);doc.rect(0,0,297,210,"F");doc.setTextColor(165,180,252);doc.setFontSize(10);doc.text("CAPSTIFY-ADMIN Z",14,15);doc.setTextColor(255,255,255);doc.setFontSize(20);doc.text("Laporan Penjualan",14,26);doc.setFontSize(10);doc.setTextColor(203,213,225);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,14,33);doc.setFontSize(11);doc.text(\`Jumlah pesanan: \${number(d.summary.orderCount)}\`,14,43);doc.text(\`Omzet: \${money(d.summary.revenue)}\`,105,43);
+        doc.autoTable({startY:50,head:[["No. Pesanan","Tanggal","Platform","Pelanggan","Total","Pembayaran","Status","SKU","Produk","Varian","Qty","Harga","Subtotal"]],body:reportTableRows(d.rows||[]),styles:{fontSize:7,cellPadding:2,textColor:[30,41,59]},headStyles:{fillColor:[51,65,85],textColor:[255,255,255]},alternateRowStyles:{fillColor:[241,245,249]},margin:{left:10,right:10},didDrawPage:()=>{doc.setFontSize(8);doc.setTextColor(148,163,184);doc.text(\`Capstify-Admin Z · Halaman \${doc.internal.getNumberOfPages()}\`,14,205);}});
+        doc.save(filename+".pdf");showToast("Rekap PDF berhasil diunduh.");
+      }else if(format==="jpg"){
+        if(!window.html2canvas)throw new Error("Library gambar tidak termuat. Periksa koneksi internet lalu coba lagi.");
+        const visual=buildReportVisual(range,d);try{const canvas=await html2canvas(visual,{backgroundColor:"#111827",scale:1.5,useCORS:true});canvas.toBlob(blob=>{if(blob){downloadBlob(blob,filename+".jpg");showToast("Rekap JPG berhasil diunduh.");}else showToast("Gagal membuat gambar JPG.");},"image/jpeg",0.92);}finally{visual.remove();}
+      }
+    }catch(e){$("reportSummary").textContent=e.message;showToast(e.message);}finally{btn.disabled=false;}
+  });
+
+  initialize();
+})();
+</script>
+</body>
+</html>`;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await api(request, env, url.pathname);
+      } catch (error) {
+        console.error("API error:", error);
+        return json({ success: false, message: "Terjadi kesalahan server." }, 500);
+      }
+    }
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method Not Allowed", { status: 405 });
+    }
+
+    return new Response(HTML, {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin"
+      }
+    });
+  }
+};
