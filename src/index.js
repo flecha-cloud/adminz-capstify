@@ -387,7 +387,34 @@ async function api(request, env, path) {
     }
     return json({ success: false, message: "Endpoint internal tidak ditemukan." }, 404);
   }
+  if (method === "GET" && path === "/api/session-debug") {
+    await ensureSessionSchema(env);
 
+    const token = cookie(request, "capstify_session");
+    const cookiePresent = !!token;
+    const cookieFormatValid = !!token && /^[a-f0-9]{64}$/.test(token);
+
+    let sessionFound = false;
+
+    if (cookieFormatValid) {
+      const row = await env.DB.prepare(`
+        SELECT id FROM sessions
+        WHERE token_hash = ? AND expires_at > ?
+        LIMIT 1
+      `).bind(
+        await digest(token),
+        new Date().toISOString()
+      ).first();
+
+      sessionFound = !!row;
+    }
+
+    return json({
+      cookiePresent,
+      cookieFormatValid,
+      sessionFound
+    });
+        }
   const user = await currentUser(request, env);
   if (!user) {
     return json({ success: false, message: "Sesi login berakhir. Silakan login kembali." }, 401);
