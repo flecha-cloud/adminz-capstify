@@ -1698,21 +1698,21 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   function buildReportVisual(range,data){
     const wrap=document.createElement("div");
-    wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:32px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
+    wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1120px;padding:18px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
     const rows=reportDocumentRows(data.rows||[]);
     const headers=["No.","Tanggal","No. Pesanan","Platform","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
     const esc=v=>escapeHtml(String(v??"—"));
-    wrap.innerHTML=\`<div style="padding:24px;background:#fff;border:1px solid #e5e7eb">
+    wrap.innerHTML=\`<div style="padding:16px;background:#fff;border:1px solid #e5e7eb">
       <div style="font-size:12px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
-      <h1 style="font-size:25px;margin:8px 0;color:#111827">\${reportTitle()}</h1>
+      <h1 style="font-size:21px;margin:6px 0;color:#111827">\${reportTitle()}</h1>
       <div style="font-size:13px;color:#64748b">Periode: \${esc(range.from)} sampai \${esc(range.to)}</div>
-      <div style="display:flex;gap:32px;margin:20px 0;padding:14px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb">
+      <div style="display:flex;gap:24px;margin:14px 0;padding:10px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb">
        <div><div style="font-size:11px;color:#64748b">JUMLAH PESANAN</div><strong style="font-size:22px">\${number(data.summary.orderCount)}</strong></div>
        <div><div style="font-size:11px;color:#64748b">TOTAL OMZET</div><strong style="font-size:22px">\${money(data.summary.revenue)}</strong></div>
       </div>
-      <table style="width:100%;border-collapse:collapse;font-size:11px">
-       <thead><tr>\${headers.map(h=>\`<th style="padding:9px 7px;text-align:left;background:#6d28d9;border-bottom:1px solid #5b21b6;color:#ffffff">\${h}</th>\`).join("")}</tr></thead>
-       <tbody>\${rows.map(r=>\`<tr>\${r.map((v,j)=>\`<td style="padding:8px 7px;border-bottom:1px solid #e5e7eb;color:#374151;\${[0,5,6,7,8].includes(j)?"text-align:right;":""}">\${esc([0,5,6].includes(j)?number(v):[7,8].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
+      <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:10px">
+       <thead><tr>\${headers.map(h=>\`<th style="padding:6px 4px;text-align:left;white-space:nowrap;background:#6d28d9;border-bottom:1px solid #5b21b6;color:#ffffff;font-size:9px">\${h}</th>\`).join("")}</tr></thead>
+       <tbody>\${rows.map(r=>\`<tr>\${r.map((v,j)=>\`<td style="padding:5px 4px;border-bottom:1px solid #e5e7eb;color:#374151;overflow-wrap:anywhere;\${[0,5,6,7,8].includes(j)?"text-align:right;":""}">\${esc([0,5,6].includes(j)?number(v):[7,8].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
       </table>
       <div style="font-size:10px;color:#9ca3af;margin-top:18px">Rekap Penjualan Capstify</div>
      </div>\`;
@@ -1787,19 +1787,19 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
           startY:40,
           head:[documentHeaders],
           body:documentTable.map(r=>r.map((v,i)=>[0,5,6].includes(i)?String(number(v)):[7,8].includes(i)?money(v):String(v??"—"))),
-          styles:{font:"helvetica",fontSize:7,cellPadding:2,textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.12,overflow:"linebreak"},
+          styles:{font:"helvetica",fontSize:6.5,cellPadding:1.35,textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:5},
           headStyles:{fillColor:[109,40,217],textColor:[255,255,255],fontStyle:"bold",halign:"center"},
           alternateRowStyles:{fillColor:[249,247,255]},
           columnStyles:{
-            0:{cellWidth:10,halign:"right"},
-            1:{cellWidth:22},
+            0:{cellWidth:8,halign:"center"},
+            1:{cellWidth:19,halign:"center"},
             2:{cellWidth:34},
-            3:{cellWidth:23},
-            4:{cellWidth:48},
-            5:{cellWidth:25,halign:"right"},
-            6:{cellWidth:25,halign:"right"},
-            7:{cellWidth:38,halign:"right"},
-            8:{cellWidth:38,halign:"right"}
+            3:{cellWidth:20},
+            4:{cellWidth:50},
+            5:{cellWidth:22,halign:"right"},
+            6:{cellWidth:22,halign:"right"},
+            7:{cellWidth:51,halign:"right"},
+            8:{cellWidth:51,halign:"right"}
           },
           margin:{left:10,right:10,bottom:14},
           didDrawPage:()=>{
