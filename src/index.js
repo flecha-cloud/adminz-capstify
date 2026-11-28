@@ -1393,7 +1393,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">Belum ada produk yang cocok.</td></tr>';
       return;
     }
-    $("productsBody").innerHTML = filtered.map(p => `
+    $("productsBody").innerHTML = filtered.map(p => \`
       <tr>
         <td><strong>\${escapeHtml(p.sku)}</strong></td>
         <td>\${escapeHtml(p.name)}</td>
@@ -1469,7 +1469,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   async function deleteProduct(id) {
     const product = products.find(p => Number(p.id) === id);
     if (!product) return;
-    if (!confirm("Hapus produk " + product.sku + "?\nTindakan ini tidak dapat dibatalkan.")) return;
+    if (!confirm("Hapus produk " + product.sku + "?\\nTindakan ini tidak dapat dibatalkan.")) return;
     try {
       const result = await apiFetch("/api/products/" + id, { method: "DELETE" });
       showToast(result.message || "Produk dihapus.");
