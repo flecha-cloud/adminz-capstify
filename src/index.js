@@ -1254,17 +1254,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     } catch (error) {
       setAuthMessage(error.message);
     }
-  }
-
-  function enterApp(user) {
-    $("authWrap").classList.add("hidden");
-    $("app").classList.remove("hidden");
-    $("userName").textContent = user?.name || user?.username || "Administrator";
-    loadDashboard();
-  }
-
-  $("loginForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
 
 <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
