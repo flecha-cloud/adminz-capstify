@@ -2,6 +2,7 @@ const ITERATIONS = 100000;
 const enc = new TextEncoder();
 const SESSION_DAYS = 7;
 let addonSchemaPromise = null;
+let sessionSchemaPromise = null;
 const BACKUP_TABLES = {
   products: ["id", "sku", "name", "variant", "price", "stock", "created_at"],
   orders: ["id", "order_number", "platform", "customer_name", "customer_phone", "shipping_address", "total_amount", "payment_status", "order_status", "created_at", "updated_at", "deleted_at", "deleted_by"],
@@ -12,30 +13,26 @@ const BACKUP_TABLES = {
 };
 
 async function ensureAddonSchema(env) {
-  if (!addonSchemaPromise) {
-    addonSchemaPromise = (async () => {
-      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS backup_jobs (
-        id TEXT PRIMARY KEY, action TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-        file_id TEXT, file_name TEXT, error TEXT, requested_by INTEGER,
+async function ensureSessionSchema(env) {
+  if (!sessionSchemaPromise) {
+    sessionSchemaPromise = env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-      )`).run();
-      const cols = await env.DB.prepare("PRAGMA table_info(orders)").all();
-      const names = new Set((cols.results || []).map(x => x.name));
-      if (!names.has("deleted_at")) {
-        try { await env.DB.prepare("ALTER TABLE orders ADD COLUMN deleted_at TEXT").run(); }
-        catch (e) { if (!String(e).toLowerCase().includes("duplicate column")) throw e; }
-      }
-      if (!names.has("deleted_by")) {
-        try { await env.DB.prepare("ALTER TABLE orders ADD COLUMN deleted_by INTEGER").run(); }
-        catch (e) { if (!String(e).toLowerCase().includes("duplicate column")) throw e; }
-      }
-    })().catch(err => { addonSchemaPromise = null; throw err; });
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )
+    `).run().catch(err => {
+      sessionSchemaPromise = null;
+      throw err;
+    });
   }
-  return addonSchemaPromise;
-}
 
-function backupTableColumns(table) { return BACKUP_TABLES[table] || null; }
+  return sessionSchemaPromise;
+}
+  function backupTableColumns(table) { return BACKUP_TABLES[table] || null; }
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -124,6 +121,7 @@ async function currentUser(request, env) {
 }
 
 async function createSession(userId, env) {
+  await ensureSessionSchema(env);
   const token = randomHex(32);
   await env.DB.prepare(`
     INSERT INTO sessions (user_id, token_hash, expires_at)
