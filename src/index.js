@@ -1698,24 +1698,25 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   function buildReportVisual(range,data){
     const wrap=document.createElement("div");
-    wrap.style.cssText="position:fixed;left:-20000px;top:0;width:980px;padding:12px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
+    wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:18px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
     const rows=reportDocumentRows(data.rows||[]);
     const headers=["No.","Tanggal","No. Pesanan","Platform","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
     const esc=v=>escapeHtml(String(v??"—"));
-    wrap.innerHTML=\`<div style="padding:12px;background:#fff;border:1px solid #e5e7eb">
-      <div style="font-size:12px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
-      <h1 style="font-size:19px;margin:5px 0;color:#111827">\${reportTitle()}</h1>
-      <div style="font-size:13px;color:#64748b">Periode: \${esc(range.from)} sampai \${esc(range.to)}</div>
-      <div style="display:flex;gap:18px;margin:10px 0;padding:8px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb">
-       <div><div style="font-size:11px;color:#64748b">JUMLAH PESANAN</div><strong style="font-size:22px">\${number(data.summary.orderCount)}</strong></div>
-       <div><div style="font-size:11px;color:#64748b">TOTAL OMZET</div><strong style="font-size:22px">\${money(data.summary.revenue)}</strong></div>
+    const colWidths=[5,11,15,10,22,8,8,11,10];
+    wrap.innerHTML=\`<div style="width:100%;padding:16px;background:#fff;border:1px solid #e5e7eb;box-sizing:border-box">
+      <div style="font-size:14px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
+      <h1 style="font-size:22px;margin:7px 0;color:#111827">\${reportTitle()}</h1>
+      <div style="font-size:14px;color:#64748b">Periode: \${esc(range.from)} sampai \${esc(range.to)}</div>
+      <div style="display:flex;gap:28px;margin:14px 0;padding:10px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb">
+       <div><div style="font-size:12px;color:#64748b">JUMLAH PESANAN</div><strong style="font-size:24px">\${number(data.summary.orderCount)}</strong></div>
+       <div><div style="font-size:12px;color:#64748b">TOTAL OMZET</div><strong style="font-size:24px">\${money(data.summary.revenue)}</strong></div>
       </div>
-      <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:9px">
-       <colgroup><col style="width:5%"><col style="width:12%"><col style="width:14%"><col style="width:10%"><col style="width:18%"><col style="width:9%"><col style="width:9%"><col style="width:12%"><col style="width:11%"></colgroup>
-       <thead><tr>\${headers.map(h=>\`<th style="padding:5px 2px;text-align:center;white-space:normal;overflow-wrap:anywhere;background:#6d28d9;border-bottom:1px solid #5b21b6;color:#ffffff;font-size:8px;line-height:1.2">\${h}</th>\`).join("")}</tr></thead>
-       <tbody>\${rows.map(r=>\`<tr>\${r.map((v,j)=>\`<td style="padding:4px 2px;text-align:center;vertical-align:middle;border-bottom:1px solid #e5e7eb;color:#374151;overflow-wrap:anywhere;word-break:break-word;line-height:1.2">\${esc([0,5,6].includes(j)?number(v):[7,8].includes(j)?money(v):v)}</td>\`).join("")} </tr>\`).join("")}</tbody>
+      <table style="display:table;width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;border-spacing:0;font-size:12px">
+       <colgroup>\${colWidths.map(w=>\`<col style="width:\${w}%">\`).join("")}</colgroup>
+       <thead><tr>\${headers.map(h=>\`<th style="box-sizing:border-box;padding:10px 5px;text-align:center;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;word-break:break-word;background:#6d28d9;border:1px solid #5b21b6;color:#ffffff;font-size:12px;line-height:1.25;font-weight:700">\${h}</th>\`).join("")}</tr></thead>
+       <tbody>\${rows.map((r,i)=>\`<tr>\${r.map((v,j)=>\`<td style="box-sizing:border-box;width:\${colWidths[j]}%;padding:9px 5px;text-align:center!important;text-align-last:center;vertical-align:middle;border:1px solid #e5e7eb;color:#374151;background:\${i%2===0?"#ffffff":"#f9f7ff"};white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:11px">\${esc([0,5,6].includes(j)?number(v):[7,8].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
       </table>
-      <div style="font-size:10px;color:#9ca3af;margin-top:18px">Rekap Penjualan Capstify</div>
+      <div style="font-size:11px;color:#9ca3af;margin-top:18px;text-align:center">Rekap Penjualan Capstify</div>
      </div>\`;
     document.body.appendChild(wrap);return wrap;
   }
