@@ -507,6 +507,147 @@ async function api(request, env, path) {
     return json({ success: true, message: `Stok ${product.sku} berhasil diatur menjadi ${target}.` });
   }
 
+  // APK: buat pesanan setelah paket diserahkan ke kurir
+  if (method === "POST" && path === "/api/apk/complete-order") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+
+    const orderNumber = String(b.orderNumber || "").trim().slice(0, 80);
+    const platformInput = String(b.platform || "").trim();
+    const platform = ({
+      "Web": "Website",
+      "Website": "Website",
+      "TikTok": "TikTok Shop",
+      "TikTok Shop": "TikTok Shop",
+      "Shopee": "Shopee"
+    })[platformInput];
+
+    const productId = Number(b.productId);
+    const quantity = Number(b.quantity);
+    const customerName = String(b.customerName || "").trim().slice(0, 150);
+    const customerPhone = String(b.customerPhone || "").trim().slice(0, 40);
+    const shippingAddress = String(b.address || "").trim().slice(0, 1000);
+    const courier = String(b.courier || "").trim().slice(0, 100);
+    const trackingNumber = String(b.trackingNumber || "").trim().slice(0, 100);
+    const payment = b.paymentStatus === "paid" ? "paid" : "unpaid";
+
+    if (!orderNumber || !platform ||
+        !Number.isSafeInteger(productId) || productId < 1 ||
+        !Number.isSafeInteger(quantity) || quantity < 1 ||
+        !customerName || !shippingAddress || !courier || !trackingNumber) {
+      return json({
+        success: false,
+        message: "Lengkapi nomor pesanan, platform, produk, jumlah, penerima, alamat, kurir, dan nomor resi."
+      }, 400);
+    }
+
+    const product = await env.DB.prepare(
+      "SELECT id, sku, name, variant, price, stock FROM products WHERE id = ?"
+    ).bind(productId).first();
+
+    if (!product) {
+      return json({ success: false, message: "Produk tidak ditemukan." }, 404);
+    }
+
+    if (Number(product.stock) < quantity) {
+      return json({
+        success: false,
+        message: `Stok ${product.sku} tidak mencukupi. Stok tersedia: ${product.stock}.`
+      }, 400);
+    }
+
+    const price = Number(product.price);
+    const total = price * quantity;
+
+    if (!Number.isSafeInteger(total) || total > 1000000000000) {
+      return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+    }
+
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`
+          INSERT INTO orders
+            (order_number, platform, customer_name, customer_phone,
+             shipping_address, total_amount, payment_status, order_status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'shipped')
+        `).bind(
+          orderNumber, platform, customerName, customerPhone,
+          shippingAddress, total, payment
+        ),
+
+        env.DB.prepare(`
+          UPDATE products
+          SET stock = stock - ?
+          WHERE id = ? AND stock >= ?
+        `).bind(quantity, productId, quantity),
+
+        env.DB.prepare(`
+          INSERT INTO shipments
+            (order_id, courier, tracking_number, shipping_status, shipped_at)
+          VALUES (
+            (SELECT id FROM orders WHERE order_number = ?),
+            ?, ?, 'shipped', CURRENT_TIMESTAMP
+          )
+        `).bind(orderNumber, courier, trackingNumber),
+
+        env.DB.prepare(`
+          INSERT INTO order_items
+            (order_id, product_id, sku, product_name, variant,
+             quantity, unit_price, subtotal)
+          VALUES (
+            (SELECT id FROM orders WHERE order_number = ?),
+            ?, ?, ?, ?, ?, ?, ?
+          )
+        `).bind(
+          orderNumber, productId, product.sku, product.name,
+          product.variant || "", quantity, price, total
+        ),
+
+        env.DB.prepare(`
+          INSERT INTO stock_movements
+            (product_id, movement_type, quantity, reference, notes)
+          VALUES (?, 'out', ?, ?, ?)
+        `).bind(
+          productId, quantity, orderNumber,
+          `Stok keluar melalui Capstify-Admin Z untuk pesanan ${orderNumber}`
+        ),
+
+        env.DB.prepare(`
+          INSERT INTO activity_logs
+            (user_id, action, entity_type, entity_id, description)
+          VALUES (
+            ?, 'create', 'order',
+            (SELECT id FROM orders WHERE order_number = ?),
+            ?
+          )
+        `).bind(
+          user.id, orderNumber,
+          `Pesanan ${orderNumber} dibuat melalui APK dan diserahkan ke kurir`
+        )
+      ]);
+
+      return json({
+        success: true,
+        message: "Pesanan berhasil dikirim ke website.",
+        orderNumber
+      }, 201);
+
+    } catch (e) {
+      if (String(e).toLowerCase().includes("unique")) {
+        return json({
+          success: false,
+          message: "Nomor pesanan sudah pernah digunakan."
+        }, 409);
+      }
+
+      console.error(e);
+      return json({
+        success: false,
+        message: "Gagal menyimpan pesanan ke website."
+      }, 500);
+    }
+  }
+  
   if (method === "GET" && path === "/api/orders") {
     const result = await env.DB.prepare(`
       SELECT o.id, o.order_number, o.platform, o.total_amount,
