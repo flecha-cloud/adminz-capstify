@@ -149,6 +149,7 @@ async function userCount(env) {
 }
 
 async function currentUser(request, env) {
+  await ensureSessionSchema(env);
   const token = cookie(request, "__Host-capstify_session");
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   return await env.DB.prepare(`
