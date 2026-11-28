@@ -1918,4 +1918,89 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         doc.setTextColor(100,116,139);doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("CAPSTIFY",14,14);
         doc.setTextColor(15,23,42);doc.setFontSize(18);doc.text(reportTitle(),14,24);
         doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,14,31);
-        doc.autoTable({startY:40,head:[headers],body:table.map(r=>r.map((v,i)=>[0,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),styles:{font:"helvetica",fontSize:6.2,cellPadding:1.8,textColor:[55,65,81]
+        doc.autoTable({
+          startY:40,
+          head:[headers],
+          body:table.map(r=>r.map((v,i)=>[0,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),
+          styles:{font:"helvetica",fontSize:6.2,cellPadding:1.8,textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.12,overflow:"linebreak"},
+          headStyles:{fillColor:[243,244,246],textColor:[55,65,81],fontStyle:"bold",halign:"center"},
+          alternateRowStyles:{fillColor:[249,250,251]},
+          columnStyles:{
+            0:{cellWidth:10,halign:"right"},
+            1:{cellWidth:22},
+            2:{cellWidth:34},
+            3:{cellWidth:23},
+            4:{cellWidth:22},
+            5:{cellWidth:42},
+            6:{cellWidth:27},
+            7:{cellWidth:12,halign:"right"},
+            8:{cellWidth:30,halign:"right"},
+            9:{cellWidth:30,halign:"right"}
+          },
+          margin:{left:10,right:10,bottom:14},
+          didDrawPage:()=>{
+            doc.setFontSize(7);
+            doc.setTextColor(107,114,128);
+            doc.text(\`Rekap Penjualan Capstify · Halaman \${doc.internal.getNumberOfPages()}\`,12,205);
+          }
+        });
+        doc.save(filename+".pdf");
+        showToast("Rekap PDF berhasil diunduh.");
+      }else if(format==="jpg"){
+        if(!window.html2canvas)throw new Error("Library gambar tidak termuat. Periksa koneksi internet lalu coba lagi.");
+        const visual=buildReportVisual(range,d);
+        try{
+          const canvas=await html2canvas(visual,{backgroundColor:"#ffffff",scale:2,useCORS:true});
+          canvas.toBlob(blob=>{
+            if(blob){
+              downloadBlob(blob,filename+".jpg");
+              showToast("Rekap JPG berhasil diunduh.");
+            }else{
+              showToast("Gagal membuat gambar JPG.");
+            }
+          },"image/jpeg",0.95);
+        }finally{
+          visual.remove();
+        }
+      }
+    }catch(e){
+      $("reportSummary").textContent=e.message;
+      showToast(e.message);
+    }finally{
+      btn.disabled=false;
+    }
+  });
+
+  initialize();
+})();
+</script>
+</body>
+</html>`;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await api(request, env, url.pathname);
+      } catch (error) {
+        console.error("API error:", error);
+        return json({ success: false, message: "Terjadi kesalahan server." }, 500);
+      }
+    }
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method Not Allowed", { status: 405 });
+    }
+
+    return new Response(HTML, {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin"
+      }
+    });
+  }
+};
