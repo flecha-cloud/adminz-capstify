@@ -12,7 +12,44 @@ const BACKUP_TABLES = {
   activity_logs: ["id", "user_id", "action", "entity_type", "entity_id", "description", "created_at"]
 };
 
+
 async function ensureAddonSchema(env) {
+  if (!addonSchemaPromise) {
+    addonSchemaPromise = (async () => {
+      await env.DB.prepare(`
+        CREATE TABLE IF NOT EXISTS backup_jobs (
+          id TEXT PRIMARY KEY,
+          action TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          file_id TEXT,
+          file_name TEXT,
+          error TEXT,
+          requested_by INTEGER,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+
+      await env.DB.prepare(`
+        CREATE TABLE IF NOT EXISTS activity_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER,
+          action TEXT NOT NULL,
+          entity_type TEXT,
+          entity_id TEXT,
+          description TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+    })().catch(err => {
+      addonSchemaPromise = null;
+      throw err;
+    });
+  }
+
+  return addonSchemaPromise;
+}
+
 async function ensureSessionSchema(env) {
   if (!sessionSchemaPromise) {
     sessionSchemaPromise = env.DB.prepare(`
@@ -32,7 +69,10 @@ async function ensureSessionSchema(env) {
 
   return sessionSchemaPromise;
 }
-  function backupTableColumns(table) { return BACKUP_TABLES[table] || null; }
+
+function backupTableColumns(table) {
+  return BACKUP_TABLES[table] || null;
+}
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
