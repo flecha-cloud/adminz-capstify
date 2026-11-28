@@ -1350,25 +1350,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   <h2 id="productModalTitle">Tambah Produk</h2>
   <form id="productForm">
    <div class="form-grid">
-    <div><label>Kode</label><input id="productSku" required maxlength="60" placeholder="Contoh: CAP-BLK-001"></div>
-    <div><label>Nama Produk</label><input id="productName" required maxlength="150" placeholder="Nama produk"></div>
-    <div><label>Varian</label><input id="productVariant" maxlength="100" placeholder="Warna / ukuran"></div>
-    <div><label>Harga (Rp)</label><input id="productPrice" type="number" min="0" step="1" required></div>
-    <div><label>Stok Fisik</label><input id="productStock" type="number" min="0" step="1" required></div>
-   </div>
-   <div id="productNotice" class="notice"></div>
-   <div class="modal-actions"><button id="cancelProduct" class="secondary" type="button">Batal</button><button id="saveProduct" class="primary" type="submit">Simpan Produk</button></div>
-  </form>
- </div>
-</div>
-
-<div id="stockModal" class="modal-bg hidden">
- <div class="modal">
-  <h2>Penyesuaian Stok</h2>
-  <form id="stockForm">
-   <label>Produk</label><select id="stockProduct" required><option value="">Pilih produk</option></select>
-   <div class="form-grid">
-    <div><label>Jenis</label><select id="stockType"><option value="in">Stok Masuk (+)</option><option value="out">Stok Keluar (-)</option></select></div>
 
 <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
