@@ -897,7 +897,20 @@ async function api(request, env, path) {
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
       return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
-    const result = await env.DB.prepare(`SELECT o.order_number, o.created_at, o.platform, o.total_amount, sh.tracking_number, oi.sku, oi.product_name, oi.variant, oi.quantity, oi.unit_price, oi.subtotal FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id LEFT JOIN shipments sh ON sh.order_id = o.id WHERE o.deleted_at IS NULL AND date(o.created_at, '+7 hours') BETWEEN ? AND ? ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
+    const result = await env.DB.prepare(`SELECT o.order_number, o.created_at, o.platform, o.total_amount, sh.tracking_number, oi.sku, oi.product_name, oi.variant, oi.quantity, oi.unit_price, oi.subtotal, oi.product_id,
+      COALESCE(p.stock, 0) + COALESCE((
+        SELECT SUM(CASE WHEN sm.movement_type = 'out' THEN sm.quantity WHEN sm.movement_type = 'in' THEN -sm.quantity ELSE 0 END)
+        FROM stock_movements sm
+        WHERE sm.product_id = oi.product_id
+          AND sm.created_at >= o.created_at
+          AND COALESCE(sm.reference, '') <> o.order_number
+      ), 0) AS stock_after
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      LEFT JOIN products p ON p.id = oi.product_id
+      LEFT JOIN shipments sh ON sh.order_id = o.id
+      WHERE o.deleted_at IS NULL AND date(o.created_at, '+7 hours') BETWEEN ? AND ?
+      ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
     const rows = result.results || [];
     const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE deleted_at IS NULL AND date(created_at, '+7 hours') BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
     return json({ success: true, from, to, summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0) }, rows });
@@ -1681,12 +1694,13 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
   function reportTableRows(rows){return rows.map((x,i)=>[i+1,x.created_at?new Date(x.created_at).toLocaleDateString("id-ID"):"-",x.order_number||"—",x.platform||"-",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
+  function reportDocumentRows(rows){return rows.map((x,i)=>[i+1,x.created_at?new Date(x.created_at).toLocaleDateString("id-ID"):"-",x.order_number||"—",x.platform||"-",x.product_name||"-",Number(x.stock_after||0)+Number(x.quantity||0),Number(x.stock_after||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
 
   function buildReportVisual(range,data){
     const wrap=document.createElement("div");
     wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:32px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
-    const rows=reportTableRows(data.rows||[]);
-    const headers=["No.","Tanggal","No. Pesanan","Platform","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
+    const rows=reportDocumentRows(data.rows||[]);
+    const headers=["No.","Tanggal","No. Pesanan","Platform","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
     const esc=v=>escapeHtml(String(v??"—"));
     wrap.innerHTML=\`<div style="padding:24px;background:#fff;border:1px solid #e5e7eb">
       <div style="font-size:12px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
@@ -1697,8 +1711,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
        <div><div style="font-size:11px;color:#64748b">TOTAL OMZET</div><strong style="font-size:22px">\${money(data.summary.revenue)}</strong></div>
       </div>
       <table style="width:100%;border-collapse:collapse;font-size:11px">
-       <thead><tr>\${headers.map(h=>\`<th style="padding:9px 7px;text-align:left;background:#f3f4f6;border-bottom:1px solid #d1d5db;color:#374151">\${h}</th>\`).join("")}</tr></thead>
-       <tbody>\${rows.map(r=>\`<tr>\${r.map((v,j)=>\`<td style="padding:8px 7px;border-bottom:1px solid #e5e7eb;color:#374151;\${[0,7,8,9].includes(j)?"text-align:right;":""}">\${esc([0,7].includes(j)?number(v):[8,9].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
+       <thead><tr>\${headers.map(h=>\`<th style="padding:9px 7px;text-align:left;background:#6d28d9;border-bottom:1px solid #5b21b6;color:#ffffff">\${h}</th>\`).join("")}</tr></thead>
+       <tbody>\${rows.map(r=>\`<tr>\${r.map((v,j)=>\`<td style="padding:8px 7px;border-bottom:1px solid #e5e7eb;color:#374151;\${[0,5,6,7,8].includes(j)?"text-align:right;":""}">\${esc([0,5,6].includes(j)?number(v):[7,8].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
       </table>
       <div style="font-size:10px;color:#9ca3af;margin-top:18px">Rekap Penjualan Capstify</div>
      </div>\`;
@@ -1713,6 +1727,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
       const headers=["No.","Tanggal","No. Pesanan","Platform","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
       const table=reportTableRows(d.rows||[]);
+      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
+      const documentTable=reportDocumentRows(d.rows||[]);
 
       if(format==="xlsx"){
         if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet lalu coba lagi.");
@@ -1769,22 +1785,21 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,14,31);
         doc.autoTable({
           startY:40,
-          head:[headers],
-          body:table.map(r=>r.map((v,i)=>[0,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),
-          styles:{font:"helvetica",fontSize:6.2,cellPadding:1.8,textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.12,overflow:"linebreak"},
-          headStyles:{fillColor:[243,244,246],textColor:[55,65,81],fontStyle:"bold",halign:"center"},
-          alternateRowStyles:{fillColor:[249,250,251]},
+          head:[documentHeaders],
+          body:documentTable.map(r=>r.map((v,i)=>[0,5,6].includes(i)?String(number(v)):[7,8].includes(i)?money(v):String(v??"—"))),
+          styles:{font:"helvetica",fontSize:7,cellPadding:2,textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.12,overflow:"linebreak"},
+          headStyles:{fillColor:[109,40,217],textColor:[255,255,255],fontStyle:"bold",halign:"center"},
+          alternateRowStyles:{fillColor:[249,247,255]},
           columnStyles:{
             0:{cellWidth:10,halign:"right"},
             1:{cellWidth:22},
             2:{cellWidth:34},
             3:{cellWidth:23},
-            4:{cellWidth:22},
-            5:{cellWidth:42},
-            6:{cellWidth:27},
-            7:{cellWidth:12,halign:"right"},
-            8:{cellWidth:30,halign:"right"},
-            9:{cellWidth:30,halign:"right"}
+            4:{cellWidth:48},
+            5:{cellWidth:25,halign:"right"},
+            6:{cellWidth:25,halign:"right"},
+            7:{cellWidth:38,halign:"right"},
+            8:{cellWidth:38,halign:"right"}
           },
           margin:{left:10,right:10,bottom:14},
           didDrawPage:()=>{
