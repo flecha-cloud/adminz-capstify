@@ -1265,11 +1265,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   $("loginForm").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const button = $("loginButton");
-    button.disabled = true;
-    setAuthMessage("Memeriksa akun...");
-    try {
-      const result = await apiFetch("/api/login", {
 
 <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
