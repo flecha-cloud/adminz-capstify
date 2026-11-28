@@ -131,11 +131,11 @@ function cookie(request, name) {
 }
 
 function setCookie(token) {
-  return `__Host-capstify_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`;
+  return `capstify_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`;
 }
 
 function clearCookie() {
-  return "__Host-capstify_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
+  return "capstify_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
 }
 
 function validOrigin(request) {
@@ -150,7 +150,7 @@ async function userCount(env) {
 
 async function currentUser(request, env) {
   await ensureSessionSchema(env);
-  const token = cookie(request, "__Host-capstify_session");
+  const token = cookie(request, "capstify_session");
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   return await env.DB.prepare(`
     SELECT users.id, users.name, users.username, users.role
@@ -296,7 +296,7 @@ async function api(request, env, path) {
   }
 
   if (method === "POST" && path === "/api/logout") {
-    const token = cookie(request, "__Host-capstify_session");
+    const token = cookie(request, "capstify_session");
     if (token && /^[a-f0-9]{64}$/.test(token)) {
       await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?")
         .bind(await digest(token)).run();
