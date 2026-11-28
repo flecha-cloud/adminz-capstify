@@ -1369,34 +1369,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
    <label>Produk</label><select id="stockProduct" required><option value="">Pilih produk</option></select>
    <div class="form-grid">
     <div><label>Jenis</label><select id="stockType"><option value="in">Stok Masuk (+)</option><option value="out">Stok Keluar (-)</option></select></div>
-    <div><label>Jumlah</label><input id="stockQuantity" type="number" min="1" step="1" required></div>
-   </div>
-   <label>Referensi</label><input id="stockReference" maxlength="80" placeholder="Contoh: RESTOCK / KOREKSI">
-   <label>Catatan</label><textarea id="stockNotes" rows="2" maxlength="250"></textarea>
-   <div id="stockNotice" class="notice"></div>
-   <div class="modal-actions"><button id="cancelStock" class="secondary" type="button">Batal</button><button class="primary" type="submit" id="saveStock">Simpan Penyesuaian</button></div>
-  </form>
- </div>
-</div>
-<div id="setStockModal" class="modal-bg hidden">
- <div class="modal"><h2>Atur Stok Fisik</h2><form id="setStockForm">
-  <label>Produk</label><select id="setStockProduct" required><option value="">Pilih produk</option></select>
-  <label>Jumlah stok hasil hitung fisik</label><input id="setStockValue" type="number" min="0" step="1" required>
-  <label>Catatan (opsional)</label><textarea id="setStockNotes" rows="2" maxlength="250" placeholder="Contoh: Hasil stok opname"></textarea>
-  <div id="setStockNotice" class="notice"></div>
-  <div class="modal-actions"><button id="cancelSetStock" class="secondary" type="button">Batal</button><button id="saveSetStock" class="primary" type="submit">Simpan Stok Fisik</button></div>
- </form></div>
-</div>
-<div id="orderModal" class="modal-bg hidden"><div class="modal"><h2>Catat Pesanan</h2><form id="orderForm">
- <label>Nomor Pesanan</label><input id="orderNumber" required maxlength="80" placeholder="Nomor pesanan dari platform">
- <div class="form-grid"><div><label>Platform</label><select id="orderPlatform"><option>Website</option><option>TikTok Shop</option><option>Shopee</option></select></div><div><label>Status Pembayaran</label><select id="orderPayment"><option value="unpaid">Belum dibayar</option><option value="paid">Sudah dibayar</option></select></div></div>
- <label>Nomor Resi (opsional)</label><input id="orderTrackingNumber" maxlength="100" placeholder="Isi jika resi sudah tersedia">
- <div id="orderItems"><div class="order-item"><label>Produk</label><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required></div></div>
- <button id="addOrderItem" class="secondary" type="button" style="margin-top:12px">＋ Tambah Produk</button>
- <p class="muted" style="margin-top:12px">Stok belum berkurang saat pesanan dicatat. Stok berkurang ketika kamu menekan tombol Proses.</p>
- <div id="orderNotice" class="notice"></div><div class="modal-actions"><button id="cancelOrder" class="secondary" type="button">Batal</button><button id="saveOrder" class="primary" type="submit">Simpan Pesanan</button></div>
- </form></div></div>
-<div id="toast" class="toast hidden" role="status"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
