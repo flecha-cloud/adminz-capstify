@@ -1393,7 +1393,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">Belum ada produk yang cocok.</td></tr>';
       return;
     }
-    $("productsBody").innerHTML = filtered.map(p => \`
+    $("productsBody").innerHTML = filtered.map(p => `
       <tr>
         <td><strong>\${escapeHtml(p.sku)}</strong></td>
         <td>\${escapeHtml(p.name)}</td>
