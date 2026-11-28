@@ -397,8 +397,7 @@ async function api(request, env, path) {
         `).bind(user.id, id || null, `Menambahkan produk ${p.sku}`)
       ];
       if (p.stock > 0 && id) {
-        statements.push(env.DB.prepare(`
-          INSERT INTO stock_movements
+                  INSERT INTO stock_movements
             (product_id, movement_type, quantity, reference, notes)
           VALUES (?, 'in', ?, 'STOK AWAL', 'Stok awal saat produk dibuat')
         `).bind(id, p.stock));
@@ -647,7 +646,7 @@ async function api(request, env, path) {
       }, 500);
     }
   }
-  
+
   if (method === "GET" && path === "/api/orders") {
     const result = await env.DB.prepare(`
       SELECT o.id, o.order_number, o.platform, o.total_amount,
@@ -774,7 +773,7 @@ async function api(request, env, path) {
       await env.DB.batch([
         env.DB.prepare("UPDATE orders SET deleted_at = NULL, deleted_by = NULL WHERE id = ? AND deleted_at IS NOT NULL").bind(orderId),
         env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'restore', 'order', ?, ?)`)
-          .bind(user.id, orderId, `Memulihkan pesanan ${order.order_number} dari Tempat Sampah`)
+               .bind(user.id, orderId, `Memulihkan pesanan ${order.order_number} dari Tempat Sampah`)
       ]);
       return json({ success: true, message: "Pesanan berhasil dipulihkan. Stok tidak berubah." });
     }
@@ -796,9 +795,8 @@ async function api(request, env, path) {
       ]);
       return json({ success: true, message: "Pesanan dihapus permanen." });
     }
-  }
-
-  if (method === "GET" && path === "/api/backups") {
+    }
+        if (method === "GET" && path === "/api/backups") {
     const result = await env.DB.prepare(`SELECT id, action, status, file_id, file_name, error, created_at, updated_at
       FROM backup_jobs WHERE action IN ('backup','restore') ORDER BY created_at DESC LIMIT 30`).all();
     return json({ success: true, jobs: result.results || [] });
@@ -845,6 +843,17 @@ async function api(request, env, path) {
       ORDER BY sm.id DESC LIMIT 200
     `).all();
     return json({ success: true, movements: result.results || [] });
+  }
+
+  if (method === "DELETE" && path === "/api/stock-movements") {
+    const b = await readBody(request);
+    const ids = Array.isArray(b?.ids) ? [...new Set(b.ids.map(Number))] : [];
+    if (!ids.length || ids.length > 200 || ids.some(id => !Number.isSafeInteger(id) || id < 1))
+      return json({ success: false, message: "Pilihan riwayat stok tidak valid." }, 400);
+    const statements = ids.map(id => env.DB.prepare("DELETE FROM stock_movements WHERE id = ?").bind(id));
+    statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, description) VALUES (?, 'delete', 'stock_movement', ?)`).bind(user.id, `Menghapus ${ids.length} riwayat pergerakan stok`));
+    await env.DB.batch(statements);
+    return json({ success: true, message: `${ids.length} riwayat stok berhasil dihapus. Stok produk tidak berubah.` });
   }
 
   if (method === "POST" && path === "/api/stock-adjustments") {
@@ -999,7 +1008,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     <div class="panel"><h3>Status Sistem</h3><p><span class="status">● Database terhubung</span><br><br>Data tersimpan di Cloudflare D1. Gunakan menu Produk & Kode untuk mengelola katalog dan stok.</p></div>
     <div class="panel"><h3>Catatan Operasional</h3><p>Pastikan kode dan varian produk sudah benar sebelum mencatat pesanan. Perubahan stok akan masuk ke riwayat pergerakan stok.</p></div>
    </div>
-  </section>
+    </section>
 
   <section id="productsPage" class="hidden">
    <div class="section-head"><div><h2>Daftar Produk</h2><p class="muted">Kelola kode, varian, harga, dan stok fisik.</p></div><button id="addProductButton" class="primary" type="button">＋ Tambah Produk</button></div>
@@ -1212,6 +1221,225 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       setAuthMessage("Konfirmasi password tidak sama.");
       return;
     }
+   </div>
+  </section>
+
+  <section id="productsPage" class="hidden">
+   <div class="section-head"><div><h2>Daftar Produk</h2><p class="muted">Kelola kode, varian, harga, dan stok fisik.</p></div><button id="addProductButton" class="primary" type="button">＋ Tambah Produk</button></div>
+   <div class="toolbar"><input id="productSearch" type="search" placeholder="Cari kode, nama, atau varian..."><button id="refreshProducts" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>Kode</th><th>Nama Produk</th><th>Varian</th><th>Harga</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="productsBody"><tr><td colspan="6" class="empty">Memuat produk...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="stockPage" class="hidden">
+   <div class="section-head"><div><h2>Pergerakan Stok</h2><p class="muted">Riwayat stok masuk dan keluar.</p></div><div><button id="adjustStockButton" class="secondary" type="button">＋ Stok Masuk/Keluar</button> <button id="setStockButton" class="primary" type="button">⚙ Atur Stok Fisik</button></div></div>
+   <div class="toolbar stock-toolbar">
+    <button id="refreshStock" class="secondary" type="button">↻ Muat ulang</button>
+    <span id="stockSelectionCount" class="muted">0 dipilih</span>
+    <button id="deleteSelectedStock" class="secondary" type="button" disabled>Hapus yang Dipilih</button>
+   </div>
+   <div class="table-wrap"><table><thead><tr><th><input id="selectAllStock" type="checkbox" aria-label="Pilih semua riwayat stok"></th><th>Waktu</th><th>Kode</th><th>Produk</th><th>Jenis</th><th>Jumlah</th><th>Referensi</th><th>Catatan</th></tr></thead><tbody id="stockBody"><tr><td colspan="8" class="empty">Memuat riwayat...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="ordersPage" class="hidden">
+   <div class="section-head"><div><h2>Daftar Pesanan</h2><p class="muted">Catat pesanan dari tiga platform dan proses saat siap.</p></div><button id="addOrderButton" class="primary" type="button">＋ Catat Pesanan</button></div>
+   <div class="toolbar"><button id="refreshOrders" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>Nomor</th><th>Tanggal</th><th>Platform</th><th>No. Resi</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="ordersBody"><tr><td colspan="7" class="empty">Memuat pesanan...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="trashPage" class="hidden">
+   <div class="section-head"><div><h2>Tempat Sampah Pesanan</h2><p class="muted">Pesanan yang dipindahkan ke sini tidak dihitung dalam rekap. Stok tidak berubah.</p></div><button id="refreshTrash" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>No. Pesanan</th><th>Tanggal</th><th>Platform</th><th>Total</th><th>Dihapus</th><th>Aksi</th></tr></thead><tbody id="trashBody"><tr><td colspan="6" class="empty">Memuat...</td></tr></tbody></table></div>
+  </section>
+
+  <section id="backupsPage" class="hidden">
+   <div class="section-head"><div><h2>Backup Google Drive</h2><p class="muted">Backup otomatis setiap hari pukul 02.00 WIB dan bisa dibuat manual kapan saja.</p></div><button id="refreshBackups" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="panel" style="margin-bottom:15px"><h3>Cadangkan Data Sekarang</h3><p>Salinan data bisnis akan disimpan sebagai file baru di folder Google Drive Capstify Backup. File backup sebelumnya tidak ditimpa.</p><button id="createBackup" class="primary" type="button" style="margin-top:15px;width:100%">☁️ Backup Sekarang</button><div id="backupNotice" class="muted" style="margin-top:12px"></div></div>
+   <div class="panel"><h3>Riwayat Backup & Pemulihan</h3><p style="margin-bottom:12px">Pemulihan akan mengganti data bisnis dengan isi backup yang dipilih. Akun admin dan sesi login tidak disentuh. Sistem membuat backup pengaman sebelum pemulihan.</p><div class="table-wrap"><table><thead><tr><th>Nama File</th><th>Jenis</th><th>Status</th><th>Waktu</th><th>Aksi</th></tr></thead><tbody id="backupsBody"><tr><td colspan="5" class="empty">Memuat backup...</td></tr></tbody></table></div></div>
+  </section>
+
+  <section id="reportsPage" class="hidden">
+   <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Unduh laporan berdasarkan periode.</p></div></div>
+   <div class="panel">
+    <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
+    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF (.pdf)</option><option value="jpg">Gambar (.jpg)</option></select></div></div>
+    <button id="downloadReport" class="primary" type="button" style="width:100%;margin-top:14px">⬇ Download Rekap</button>
+    <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
+   </div>
+  </section>
+ </main>
+</div>
+
+<div id="permanentDeleteModal" class="modal-bg hidden">
+ <div class="modal"><h2>Hapus Pesanan Permanen</h2><p class="muted">Tindakan ini tidak dapat dibatalkan. Stok tidak akan diubah.</p><label>Password Administrator</label><input id="permanentPassword" type="password" autocomplete="current-password"><label>Ketik HAPUS PERMANEN</label><input id="permanentPhrase" autocomplete="off"><div class="notice" id="permanentNotice"></div><div class="modal-actions"><button id="cancelPermanent" class="secondary" type="button">Batal</button><button id="confirmPermanent" class="primary" type="button">Hapus Permanen</button></div></div>
+</div>
+<div id="restoreBackupModal" class="modal-bg hidden">
+ <div class="modal"><h2>Pulihkan Backup</h2><p class="muted">Data produk, pesanan, pengiriman, stok, dan log aktivitas akan diganti sesuai file backup. Akun admin dan sesi login tetap aman.</p><label>Password Administrator</label><input id="restorePassword" type="password" autocomplete="current-password"><label>Ketik PULIHKAN DATA</label><input id="restorePhrase" autocomplete="off"><div class="notice" id="restoreNotice"></div><div class="modal-actions"><button id="cancelRestore" class="secondary" type="button">Batal</button><button id="confirmRestore" class="primary" type="button">Pulihkan Data</button></div></div>
+</div>
+
+<div id="productModal" class="modal-bg hidden">
+ <div class="modal">
+  <h2 id="productModalTitle">Tambah Produk</h2>
+  <form id="productForm">
+   <div class="form-grid">
+    <div><label>Kode</label><input id="productSku" required maxlength="60" placeholder="Contoh: CAP-BLK-001"></div>
+    <div><label>Nama Produk</label><input id="productName" required maxlength="150" placeholder="Nama produk"></div>
+    <div><label>Varian</label><input id="productVariant" maxlength="100" placeholder="Warna / ukuran"></div>
+    <div><label>Harga (Rp)</label><input id="productPrice" type="number" min="0" step="1" required></div>
+    <div><label>Stok Fisik</label><input id="productStock" type="number" min="0" step="1" required></div>
+   </div>
+   <div id="productNotice" class="notice"></div>
+   <div class="modal-actions"><button id="cancelProduct" class="secondary" type="button">Batal</button><button id="saveProduct" class="primary" type="submit">Simpan Produk</button></div>
+  </form>
+ </div>
+</div>
+
+<div id="stockModal" class="modal-bg hidden">
+ <div class="modal">
+  <h2>Penyesuaian Stok</h2>
+  <form id="stockForm">
+   <label>Produk</label><select id="stockProduct" required><option value="">Pilih produk</option></select>
+   <div class="form-grid">
+    <div><label>Jenis</label><select id="stockType"><option value="in">Stok Masuk (+)</option><option value="out">Stok Keluar (-)</option></select></div>
+    <div><label>Jumlah</label><input id="stockQuantity" type="number" min="1" step="1" required></div>
+   </div>
+   <label>Referensi</label><input id="stockReference" maxlength="80" placeholder="Contoh: RESTOCK / KOREKSI">
+   <label>Catatan</label><textarea id="stockNotes" rows="2" maxlength="250"></textarea>
+   <div id="stockNotice" class="notice"></div>
+   <div class="modal-actions"><button id="cancelStock" class="secondary" type="button">Batal</button><button class="primary" type="submit" id="saveStock">Simpan Penyesuaian</button></div>
+  </form>
+ </div>
+</div>
+<div id="setStockModal" class="modal-bg hidden">
+ <div class="modal"><h2>Atur Stok Fisik</h2><form id="setStockForm">
+  <label>Produk</label><select id="setStockProduct" required><option value="">Pilih produk</option></select>
+  <label>Jumlah stok hasil hitung fisik</label><input id="setStockValue" type="number" min="0" step="1" required>
+  <label>Catatan (opsional)</label><textarea id="setStockNotes" rows="2" maxlength="250" placeholder="Contoh: Hasil stok opname"></textarea>
+  <div id="setStockNotice" class="notice"></div>
+  <div class="modal-actions"><button id="cancelSetStock" class="secondary" type="button">Batal</button><button id="saveSetStock" class="primary" type="submit">Simpan Stok Fisik</button></div>
+ </form></div>
+</div>
+<div id="orderModal" class="modal-bg hidden"><div class="modal"><h2>Catat Pesanan</h2><form id="orderForm">
+ <label>Nomor Pesanan</label><input id="orderNumber" required maxlength="80" placeholder="Nomor pesanan dari platform">
+ <div class="form-grid"><div><label>Platform</label><select id="orderPlatform"><option>Website</option><option>TikTok Shop</option><option>Shopee</option></select></div><div><label>Status Pembayaran</label><select id="orderPayment"><option value="unpaid">Belum dibayar</option><option value="paid">Sudah dibayar</option></select></div></div>
+ <label>Nomor Resi (opsional)</label><input id="orderTrackingNumber" maxlength="100" placeholder="Isi jika resi sudah tersedia">
+ <div id="orderItems"><div class="order-item"><label>Produk</label><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required></div></div>
+ <button id="addOrderItem" class="secondary" type="button" style="margin-top:12px">＋ Tambah Produk</button>
+ <p class="muted" style="margin-top:12px">Stok belum berkurang saat pesanan dicatat. Stok berkurang ketika kamu menekan tombol Proses.</p>
+ <div id="orderNotice" class="notice"></div><div class="modal-actions"><button id="cancelOrder" class="secondary" type="button">Batal</button><button id="saveOrder" class="primary" type="submit">Simpan Pesanan</button></div>
+ </form></div></div>
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  let products = [];
+  let selectedStockIds = new Set();
+  let editingId = null;
+  let toastTimer = null;
+
+  const money = (n) => new Intl.NumberFormat("id-ID", {
+    style: "currency", currency: "IDR", maximumFractionDigits: 0
+  }).format(Number(n || 0));
+  const number = (n) => new Intl.NumberFormat("id-ID").format(Number(n || 0));
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[ch]));
+  const showToast = (message) => {
+    $("toast").textContent = message;
+    $("toast").classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $("toast").classList.add("hidden"), 2800);
+  };
+  const setAuthMessage = (message) => { $("authMessage").textContent = message || ""; };
+
+  async function apiFetch(path, options = {}) {
+    const response = await fetch(path, {
+      method: options.method || "GET",
+      credentials: "same-origin",
+      headers: options.body ? { "Content-Type": "application/json" } : {},
+      body: options.body ? JSON.stringify(options.body) : undefined
+    });
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error("Server mengirim respons yang tidak dapat dibaca."); }
+    if (!response.ok || data.success === false) {
+      if (response.status === 401 && path !== "/api/login" && path !== "/api/me") {
+        showAuth();
+      }
+      throw new Error(data.message || "Permintaan gagal.");
+    }
+    return data;
+  }
+
+  function showAuth() {
+    $("app").classList.add("hidden");
+    $("authWrap").classList.remove("hidden");
+    $("loginForm").classList.remove("hidden");
+    $("setupForm").classList.add("hidden");
+    setAuthMessage("Sesi berakhir. Silakan masuk kembali.");
+  }
+
+  async function initialize() {
+    try {
+      const status = await apiFetch("/api/setup-status");
+      if (status.setupRequired) {
+        $("loginForm").classList.add("hidden");
+        $("setupForm").classList.remove("hidden");
+        $("authTitle").textContent = "Buat Administrator";
+        $("authSubtitle").textContent = "Konfigurasi awal Capstify-Admin Z";
+        return;
+      }
+      try {
+        const me = await apiFetch("/api/me");
+        enterApp(me.user);
+      } catch {
+        $("loginForm").classList.remove("hidden");
+        $("setupForm").classList.add("hidden");
+      }
+    } catch (error) {
+      setAuthMessage(error.message);
+    }
+  }
+
+  function enterApp(user) {
+    $("authWrap").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    $("userName").textContent = user?.name || user?.username || "Administrator";
+    loadDashboard();
+  }
+
+  $("loginForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("loginButton");
+    button.disabled = true;
+    setAuthMessage("Memeriksa akun...");
+    try {
+      const result = await apiFetch("/api/login", {
+        method: "POST",
+        body: { username: $("loginUsername").value, password: $("loginPassword").value }
+      });
+      $("loginPassword").value = "";
+      setAuthMessage("");
+      enterApp(result.user);
+    } catch (error) {
+      setAuthMessage(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("setupForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("setupButton");
+    if ($("setupPassword").value !== $("setupConfirm").value) {
+      setAuthMessage("Konfirmasi password tidak sama.");
+      return;
+    }
     button.disabled = true;
     setAuthMessage("Membuat akun administrator...");
     try {
@@ -1248,7 +1476,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   async function loadDashboard() {
     try {
-      const data = await apiFetch("/api/dashboard");
+          const data = await apiFetch("/api/dashboard");
       const s = data.stats;
       $("ordersToday").textContent = number(s.ordersToday);
       $("totalProducts").textContent = number(s.totalProducts);
@@ -1390,7 +1618,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   async function deleteProduct(id) {
     const product = products.find(p => Number(p.id) === id);
     if (!product) return;
-    if (!confirm("Hapus produk " + product.sku + "?\\nTindakan ini tidak dapat dibatalkan.")) return;
+    if (!confirm("Hapus produk " + product.sku + "?\nTindakan ini tidak dapat dibatalkan.")) return;
     try {
       const result = await apiFetch("/api/products/" + id, { method: "DELETE" });
       showToast(result.message || "Produk dihapus.");
@@ -1401,19 +1629,38 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     }
   }
 
+  function syncStockSelection() {
+    const rows = [...$("stockBody").querySelectorAll("[data-stock-id]")];
+    const chosen = rows.filter(row => selectedStockIds.has(Number(row.dataset.stockId)));
+    $("stockSelectionCount").textContent = selectedStockIds.size + " dipilih";
+    $("deleteSelectedStock").disabled = selectedStockIds.size === 0;
+    $("selectAllStock").checked = rows.length > 0 && chosen.length === rows.length;
+    $("selectAllStock").indeterminate = chosen.length > 0 && chosen.length < rows.length;
+    rows.forEach(row => {
+      const checkbox = row.querySelector(".stock-check");
+      if (checkbox) checkbox.checked = selectedStockIds.has(Number(row.dataset.stockId));
+    });
+  }
+
   async function loadStockMovements() {
-    $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Memuat riwayat...</td></tr>';
+    $("stockBody").innerHTML = '<tr><td colspan="8" class="empty">Memuat riwayat...</td></tr>';
+    $("selectAllStock").checked = false;
+    $("selectAllStock").indeterminate = false;
     try {
       const data = await apiFetch("/api/stock-movements");
       const rows = data.movements || [];
+      const visible = new Set(rows.map(row => Number(row.id)));
+      selectedStockIds = new Set([...selectedStockIds].filter(id => visible.has(id)));
       if (!rows.length) {
-        $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Belum ada pergerakan stok.</td></tr>';
+        $("stockBody").innerHTML = '<tr><td colspan="8" class="empty">Belum ada pergerakan stok.</td></tr>';
+        syncStockSelection();
         return;
       }
       $("stockBody").innerHTML = rows.map(row => {
         const incoming = row.movement_type === "in";
         const date = row.created_at ? new Date(row.created_at).toLocaleString("id-ID") : "-";
-        return \`<tr>
+        return \`<tr data-stock-id="\${Number(row.id)}">
+          <td><input class="stock-check" type="checkbox" data-stock-check="\${Number(row.id)}" aria-label="Pilih riwayat stok"></td>
           <td>\${escapeHtml(date)}</td>
           <td><strong>\${escapeHtml(row.sku || "-")}</strong></td>
           <td>\${escapeHtml(row.name || "-")} \${escapeHtml(row.variant || "")}</td>
@@ -1423,10 +1670,49 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
           <td>\${escapeHtml(row.notes || "-")}</td>
         </tr>\`;
       }).join("");
+      $("stockBody").querySelectorAll("[data-stock-check]").forEach(checkbox => {
+        checkbox.addEventListener("change", () => {
+          const id = Number(checkbox.dataset.stockCheck);
+          if (checkbox.checked) selectedStockIds.add(id);
+          else selectedStockIds.delete(id);
+          syncStockSelection();
+        });
+      });
+      syncStockSelection();
     } catch (error) {
-      $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">' + escapeHtml(error.message) + '</td></tr>';
+      $("stockBody").innerHTML = '<tr><td colspan="8" class="empty">' + escapeHtml(error.message) + '</td></tr>';
+      syncStockSelection();
     }
   }
+
+  $("selectAllStock").addEventListener("change", () => {
+    $("stockBody").querySelectorAll("[data-stock-id]").forEach(row => {
+      const id = Number(row.dataset.stockId);
+      if ($("selectAllStock").checked) selectedStockIds.add(id);
+      else selectedStockIds.delete(id);
+    });
+    syncStockSelection();
+  });
+
+  $("deleteSelectedStock").addEventListener("click", async () => {
+    const ids = [...selectedStockIds];
+    if (!ids.length) return;
+    if (!confirm("Hapus " + ids.length + " riwayat stok yang dipilih? Stok produk tidak akan berubah.")) return;
+    const button = $("deleteSelectedStock");
+    button.disabled = true;
+    try {
+      const result = await apiFetch("/api/stock-movements", {
+        method: "DELETE",
+        body: { ids }
+      });
+      selectedStockIds.clear();
+      showToast(result.message || "Riwayat stok berhasil dihapus.");
+      await loadStockMovements();
+    } catch (error) {
+      showToast(error.message);
+      syncStockSelection();
+    }
+  });
 
   $("refreshStock").addEventListener("click", loadStockMovements);
   $("adjustStockButton").addEventListener("click", async () => {
@@ -1497,13 +1783,11 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     try { const r=await apiFetch("/api/stock-set",{method:"POST",body:{productId:Number($("setStockProduct").value),stock:Number($("setStockValue").value),notes:$("setStockNotes").value}}); closeSetStock(); showToast(r.message); await loadProducts(); await loadStockMovements(); await loadDashboard(); }
     catch(err){ $("setStockNotice").textContent=err.message; } finally{btn.disabled=false;}
   });
-
-  async function loadOrders(){
+    async function loadOrders(){
     $("ordersBody").innerHTML='<tr><td colspan="7" class="empty">Memuat pesanan...</td></tr>';
     try{const d=await apiFetch("/api/orders"); const rows=d.orders||[];
       if(!rows.length){$("ordersBody").innerHTML='<tr><td colspan="7" class="empty">Belum ada pesanan. Tekan Catat Pesanan untuk mulai.</td></tr>';return;}
       $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Baru",processing:"Diproses",shipped:"Dikirim",delivered:"Selesai",cancelled:"Dibatalkan"}[status]||status; const date=o.created_at?new Date(o.created_at).toLocaleString("id-ID"):"-"; const actions=status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:""; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td>\${escapeHtml(o.tracking_number||"—")}</td><td>\${money(o.total_amount)}</td><td>\${label}</td><td>\${actions}<button class="action delete" data-trash="\${Number(o.id)}">Hapus</button></td></tr>\`;}).join("");
-      const bind=(sel,status,confirmText)=>$("ordersBody").querySelectorAll(sel).forEach(btn=>btn.addEventListener("click",()=>changeOrderStatus(Number(btn.dataset[sel.slice(6,-1)]),status,confirmText)));
       $("ordersBody").querySelectorAll("[data-process]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.process),"processing","Proses pesanan ini? Stok akan otomatis berkurang.")));
       $("ordersBody").querySelectorAll("[data-ship]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.ship),"shipped","Tandai pesanan sudah dikirim?")));
       $("ordersBody").querySelectorAll("[data-done]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.done),"delivered","Tandai pesanan selesai?")));
@@ -1545,13 +1829,30 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
   function reportTableRows(rows){return rows.map((x,i)=>[i+1,x.created_at?new Date(x.created_at).toLocaleDateString("id-ID"):"-",x.order_number||"—",x.platform||"-",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
+
   function buildReportVisual(range,data){
-    const wrap=document.createElement("div");wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1500px;padding:56px;background:#ffffff;color:#111827;font-family:Arial,sans-serif;z-index:-1;box-sizing:border-box";
-    const rows=reportTableRows(data.rows||[]);const esc=v=>escapeHtml(String(v??"—"));
+    const wrap=document.createElement("div");
+    wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:32px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
+    const rows=reportTableRows(data.rows||[]);
     const headers=["No.","Tanggal","No. Pesanan","Platform","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
-    wrap.innerHTML=\`<div style="background:#fff;border:1px solid #d1d5db;border-radius:14px;padding:42px;color:#111827"><div style="font-size:14px;letter-spacing:3px;color:#334155;font-weight:800">CAPSTIFY</div><h1 style="font-size:36px;margin:12px 0 8px;color:#111827;font-weight:800">\${reportTitle()}</h1><div style="color:#374151;font-size:17px;font-weight:600">Periode \${esc(range.from)} sampai \${esc(range.to)}</div><div style="display:flex;gap:18px;margin:28px 0 24px"><div style="flex:1;border:1px solid #cbd5e1;border-radius:10px;padding:20px;background:#f8fafc"><div style="color:#334155;font-size:13px;font-weight:800">JUMLAH PESANAN</div><div style="font-size:32px;font-weight:800;margin-top:8px;color:#111827">\${number(data.summary.orderCount)}</div></div><div style="flex:1;border:1px solid #cbd5e1;border-radius:10px;padding:20px;background:#f8fafc"><div style="color:#334155;font-size:13px;font-weight:800">TOTAL OMZET</div><div style="font-size:32px;font-weight:800;margin-top:8px;color:#111827">\${money(data.summary.revenue)}</div></div></div><div style="font-size:12px;color:#374151;font-weight:600;margin-bottom:12px">Omzet tidak termasuk pesanan yang dibatalkan. Rincian per baris produk.</div><table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:auto"><thead><tr style="background:#1e3a5f;color:#ffffff">\${headers.map(h=>\`<th style="padding:14px 10px;text-align:left;border:1px solid #1e3a5f;white-space:nowrap;color:#ffffff;font-weight:800">\${h}</th>\`).join("")}</tr></thead><tbody>\${rows.map((r,i)=>\`<tr style="background:\${i%2?"#f1f5f9":"#ffffff"};color:#111827">\${r.map((v,j)=>\`<td style="padding:12px 10px;border:1px solid #cbd5e1;white-space:nowrap;color:#111827;font-weight:600;\${[0,7,8,9].includes(j)?"text-align:right;":""}">\${esc([0,7].includes(j)?number(v):[8,9].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody></table><div style="margin-top:26px;color:#374151;font-size:12px;font-weight:600">Rekap Penjualan Capstify</div></div>\`;
+    const esc=v=>escapeHtml(String(v??"—"));
+    wrap.innerHTML=\`<div style="padding:24px;background:#fff;border:1px solid #e5e7eb">
+      <div style="font-size:12px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
+      <h1 style="font-size:25px;margin:8px 0;color:#111827">\${reportTitle()}</h1>
+      <div style="font-size:13px;color:#64748b">Periode: \${esc(range.from)} sampai \${esc(range.to)}</div>
+      <div style="display:flex;gap:32px;margin:20px 0;padding:14px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb">
+       <div><div style="font-size:11px;color:#64748b">JUMLAH PESANAN</div><strong style="font-size:22px">\${number(data.summary.orderCount)}</strong></div>
+       <div><div style="font-size:11px;color:#64748b">TOTAL OMZET</div><strong style="font-size:22px">\${money(data.summary.revenue)}</strong></div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:11px">
+       <thead><tr>\${headers.map(h=>\`<th style="padding:9px 7px;text-align:left;background:#f3f4f6;border-bottom:1px solid #d1d5db;color:#374151">\${h}</th>\`).join("")}</tr></thead>
+       <tbody>\${rows.map(r=>\`<tr>\${r.map((v,j)=>\`<td style="padding:8px 7px;border-bottom:1px solid #e5e7eb;color:#374151;\${[0,7,8,9].includes(j)?"text-align:right;":""}">\${esc([0,7].includes(j)?number(v):[8,9].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
+      </table>
+      <div style="font-size:10px;color:#9ca3af;margin-top:18px">Rekap Penjualan Capstify</div>
+     </div>\`;
     document.body.appendChild(wrap);return wrap;
   }
+
   $("downloadReport").addEventListener("click",async()=>{
     const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
     try{
@@ -1560,10 +1861,12 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
       const headers=["No.","Tanggal","No. Pesanan","Platform","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
       const table=reportTableRows(d.rows||[]);
+
       if(format==="xlsx"){
         if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet lalu coba lagi.");
         const aoa=[["REKAP PENJUALAN CAPSTIFY"],[reportTitle()],[\`Periode: \${range.from} s.d. \${range.to}\`],[\`Jumlah Pesanan: \${number(d.summary.orderCount)}\`,"","","","Omzet:",money(d.summary.revenue)],[],headers,...table];
-        const ws=XLSX.utils.aoa_to_sheet(aoa);ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19}];
+        const ws=XLSX.utils.aoa_to_sheet(aoa);
+        ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19}];
         ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:9}},{s:{r:1,c:0},e:{r:1,c:9}},{s:{r:2,c:0},e:{r:2,c:9}}];
         ws["!freeze"]={xSplit:0,ySplit:6};ws["!autofilter"]={ref:\`A6:J\${6+table.length}\`};
         const setStyle=(addr,style)=>{if(ws[addr])ws[addr].s=style;};
@@ -1572,50 +1875,44 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         for(let c=0;c<10;c++){const col=XLSX.utils.encode_col(c);setStyle(\`\${col}1\`,titleStyle);setStyle(\`\${col}2\`,subStyle);setStyle(\`\${col}3\`,{font:{color:{rgb:"64748B"},italic:true}});setStyle(\`\${col}6\`,{font:{name:"Aptos",bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center",vertical:"center",wrapText:true},border:{bottom:{style:"medium",color:{rgb:"17365D"}}}});}
         for(let r=6;r<6+table.length;r++){for(let c=0;c<10;c++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell){cell.s={font:{name:"Aptos",sz:10,color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2===0?"F1F5F9":"FFFFFF"}},alignment:{vertical:"center",horizontal:[0,7,8,9].includes(c)?"right":"left"},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}}}
         ws["!rows"]=[{hpt:30},{hpt:22},{hpt:20},{hpt:20},{hpt:8},{hpt:26}];
-        const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Rekap Penjualan");XLSX.writeFile(wb,filename+".xlsx");showToast("Rekap Excel berhasil diunduh.");
+
+        const wb=XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb,ws,"Data Penjualan");
+
+        const makeSummary=(keyFn,label,sortFn)=>{
+          const groups=new Map();
+          (d.rows||[]).forEach(row=>{
+            const key=keyFn(row)||"Tidak diketahui";
+            if(!groups.has(key))groups.set(key,{label:key,orders:new Set(),quantity:0,revenue:0,lines:0});
+            const item=groups.get(key);
+            item.orders.add(String(row.order_number||""));
+            item.quantity+=Number(row.quantity||0);
+            item.revenue+=Number(row.subtotal||0);
+            item.lines++;
+          });
+          const items=[...groups.values()];
+          if(sortFn)items.sort(sortFn);
+          return [[label,"Jumlah Pesanan","Total Qty","Total Omzet","Baris Produk"],...items.map(x=>[x.label,x.orders.size,x.quantity,x.revenue,x.lines])];
+        };
+        const addSummary=(name,rows)=>{
+          const sheet=XLSX.utils.aoa_to_sheet(rows);
+          sheet["!cols"]=[{wch:30},{wch:18},{wch:15},{wch:22},{wch:18}];
+          sheet["!freeze"]={xSplit:0,ySplit:1};
+          sheet["!autofilter"]={ref:\`A1:E\${Math.max(1,rows.length)}\`};
+          for(let c=0;c<5;c++){const cell=sheet[XLSX.utils.encode_cell({r:0,c})];if(cell)cell.s={font:{bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center"}};}
+          for(let r=1;r<rows.length;r++)for(let c=0;c<5;c++){const cell=sheet[XLSX.utils.encode_cell({r,c})];if(cell)cell.s={font:{color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2?"F1F5F9":"FFFFFF"}},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}
+          XLSX.utils.book_append_sheet(wb,sheet,name);
+        };
+        addSummary("Ringkasan Produk",makeSummary(r=>r.product_name||"Tidak diketahui","Produk",(a,b)=>b.revenue-a.revenue));
+        addSummary("Ringkasan Platform",makeSummary(r=>r.platform||"Tidak diketahui","Platform",(a,b)=>b.revenue-a.revenue));
+        addSummary("Ringkasan Bulanan",makeSummary(r=>{const date=r.created_at?new Date(r.created_at):null;return date&&!isNaN(date)?date.getFullYear()+"-"+String(date.getMonth()+1).padStart(2,"0"):"Tidak diketahui";},"Bulan",(a,b)=>a.label.localeCompare(b.label)));
+        XLSX.writeFile(wb,filename+".xlsx");
+        showToast("Excel berhasil diunduh dengan data dan ringkasan.");
       }else if(format==="pdf"){
         if(!window.jspdf?.jsPDF)throw new Error("Library PDF tidak termuat. Periksa koneksi internet lalu coba lagi.");
         const {jsPDF}=window.jspdf;const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
-        doc.setFillColor(255,255,255);doc.rect(0,0,297,210,"F");doc.setTextColor(100,116,139);doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("CAPSTIFY",14,14);doc.setTextColor(15,23,42);doc.setFontSize(18);doc.text(reportTitle(),14,24);doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,14,31);
-        doc.setFillColor(248,250,252);doc.setDrawColor(226,232,240);doc.roundedRect(14,37,75,17,2,2,"FD");doc.roundedRect(94,37,100,17,2,2,"FD");doc.setTextColor(51,65,85);doc.setFontSize(7);doc.text("JUMLAH PESANAN",18,43);doc.text("TOTAL OMZET",98,43);doc.setTextColor(15,23,42);doc.setFontSize(11);doc.setFont("helvetica","bold");doc.text(String(number(d.summary.orderCount)),18,50);doc.text(money(d.summary.revenue),98,50);
-        doc.autoTable({startY:60,head:[headers],body:table.map(r=>r.map((v,i)=>[0,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),styles:{font:"helvetica",fontSize:6.5,cellPadding:2.2,textColor:[51,65,85],lineColor:[226,232,240],lineWidth:.15,overflow:"linebreak"},headStyles:{fillColor:[39,76,119],textColor:[255,255,255],fontStyle:"bold",halign:"center"},alternateRowStyles:{fillColor:[248,250,252]},columnStyles:{0:{cellWidth:10,halign:"right"},1:{cellWidth:22},2:{cellWidth:34},3:{cellWidth:23},4:{cellWidth:22},5:{cellWidth:42},6:{cellWidth:27},7:{cellWidth:12,halign:"right"},8:{cellWidth:30,halign:"right"},9:{cellWidth:30,halign:"right"}},margin:{left:10,right:10,bottom:14},didDrawPage:()=>{doc.setFontSize(7);doc.setTextColor(55,65,81);doc.text(\`Rekap Penjualan Capstify · Halaman \${doc.internal.getNumberOfPages()}\`,14,205);}});
-        doc.save(filename+".pdf");showToast("Rekap PDF berhasil diunduh.");
-      }else if(format==="jpg"){
-        if(!window.html2canvas)throw new Error("Library gambar tidak termuat. Periksa koneksi internet lalu coba lagi.");
-        const visual=buildReportVisual(range,d);try{const canvas=await html2canvas(visual,{backgroundColor:"#ffffff",scale:2,useCORS:true});canvas.toBlob(blob=>{if(blob){downloadBlob(blob,filename+".jpg");showToast("Rekap JPG berhasil diunduh.");}else showToast("Gagal membuat gambar JPG.");},"image/jpeg",0.95);}finally{visual.remove();}
-      }
-    }catch(e){$("reportSummary").textContent=e.message;showToast(e.message);}finally{btn.disabled=false;}
-  });
-
-  initialize();
-})();
-</script>
-</body>
-</html>`;
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    if (url.pathname.startsWith("/api/")) {
-      try {
-        return await api(request, env, url.pathname);
-      } catch (error) {
-        console.error("API error:", error);
-        return json({ success: false, message: "Terjadi kesalahan server." }, 500);
-      }
-    }
-
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method Not Allowed", { status: 405 });
-    }
-
-    return new Response(HTML, {
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "same-origin"
-      }
-    });
-  }
-};
+        doc.setFillColor(255,255,255);doc.rect(0,0,297,210,"F");
+        doc.setTextColor(100,116,139);doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("CAPSTIFY",14,14);
+        doc.setTextColor(15,23,42);doc.setFontSize(18);doc.text(reportTitle(),14,24);
+        doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,14,31);
+        doc.autoTable({startY:40,head:[headers],body:table.map(r=>r.map((v,i)=>[0,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),styles:{font:"helvetica",fontSize:6.2,cellPadding:1.8,textColor:[55,65,81]
