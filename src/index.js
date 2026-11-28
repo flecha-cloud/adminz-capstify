@@ -396,11 +396,14 @@ async function api(request, env, path) {
           VALUES (?, 'create', 'product', ?, ?)
         `).bind(user.id, id || null, `Menambahkan produk ${p.sku}`)
       ];
-      if (p.stock > 0 && id) {
-                  INSERT INTO stock_movements
-            (product_id, movement_type, quantity, reference, notes)
-          VALUES (?, 'in', ?, 'STOK AWAL', 'Stok awal saat produk dibuat')
-        `).bind(id, p.stock));
+            if (p.stock > 0 && id) {
+        statements.push(
+          env.DB.prepare(`
+            INSERT INTO stock_movements
+              (product_id, movement_type, quantity, reference, notes)
+            VALUES (?, 'in', ?, 'STOK AWAL', 'Stok awal saat produk dibuat')
+          `).bind(id, p.stock)
+        );
       }
       if (statements.length) await env.DB.batch(statements);
       return json({ success: true, message: "Produk berhasil ditambahkan." }, 201);
