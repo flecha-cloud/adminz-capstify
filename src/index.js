@@ -604,10 +604,23 @@ async function api(request, env, path) {
     return json({ success: true, message: `Stok ${product.sku} berhasil diatur menjadi ${target}.` });
   }
 
-  // APK: ambil pesanan website agar status dan riwayat tampil konsisten di kedua perangkat.
+  // APK: ambil pesanan website secara bertahap agar riwayat tidak terpotong.
   if (method === "GET" && path === "/api/apk/orders") {
     await ensureOrderDateSchema(env);
-    const result = await env.DB.prepare(`
+    const url = new URL(request.url);
+    const requestedLimit = Number.parseInt(url.searchParams.get("limit") || "100", 10);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(100, Math.max(1, requestedLimit))
+      : 100;
+    const rawBeforeId = url.searchParams.get("beforeId");
+    const beforeId = rawBeforeId == null ? null : Number(rawBeforeId);
+
+    if (beforeId !== null && (!Number.isSafeInteger(beforeId) || beforeId <= 0)) {
+      return json({ success: false, message: "Cursor pesanan tidak valid." }, 400);
+    }
+
+    const beforeClause = beforeId === null ? "" : "AND o.id < ?";
+    const statement = env.DB.prepare(`
       SELECT o.id, o.order_number, o.platform, o.customer_name, o.customer_phone,
              o.shipping_address, o.total_amount, o.order_status,
              COALESCE(o.order_date, date(o.created_at)) AS order_date,
@@ -620,10 +633,21 @@ async function api(request, env, path) {
       LEFT JOIN shipments sh ON sh.order_id = o.id
       LEFT JOIN order_items oi ON oi.order_id = o.id
       WHERE o.deleted_at IS NULL
+        ${beforeClause}
       GROUP BY o.id
-      ORDER BY o.id DESC LIMIT 300
-    `).all();
-    return json({ success: true, orders: result.results || [] });
+      ORDER BY o.id DESC
+      LIMIT ?
+    `);
+    const query = beforeId === null
+      ? statement.bind(limit + 1)
+      : statement.bind(beforeId, limit + 1);
+    const result = await query.all();
+    const rows = result.results || [];
+    const hasMore = rows.length > limit;
+    const orders = hasMore ? rows.slice(0, limit) : rows;
+    const nextCursor = orders.length ? Number(orders[orders.length - 1].id) : null;
+
+    return json({ success: true, orders, hasMore, nextCursor });
   }
 
   // APK: buat pesanan langsung berstatus processing; stok dipotong tepat satu kali saat dibuat.
