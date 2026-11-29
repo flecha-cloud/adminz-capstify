@@ -5,7 +5,7 @@ let addonSchemaPromise = null;
 let sessionSchemaPromise = null;
 const BACKUP_TABLES = {
   products: ["id", "sku", "name", "variant", "price", "stock", "created_at"],
-  orders: ["id", "order_number", "platform", "customer_name", "customer_phone", "shipping_address", "total_amount", "payment_status", "order_status", "created_at", "updated_at", "deleted_at", "deleted_by"],
+  orders: ["id", "order_number", "platform", "customer_name", "customer_phone", "shipping_address", "total_amount", "payment_status", "order_status", "order_date", "created_at", "updated_at", "deleted_at", "deleted_by"],
   order_items: ["id", "order_id", "product_id", "sku", "product_name", "variant", "quantity", "unit_price", "subtotal"],
   shipments: ["id", "order_id", "courier", "tracking_number", "shipping_status", "shipped_at", "delivered_at", "notes", "created_at"],
   stock_movements: ["id", "product_id", "movement_type", "quantity", "reference", "notes", "created_at"],
@@ -48,6 +48,34 @@ async function ensureAddonSchema(env) {
   }
 
   return addonSchemaPromise;
+}
+
+let orderDateSchemaPromise = null;
+
+async function ensureOrderDateSchema(env) {
+  if (!orderDateSchemaPromise) {
+    orderDateSchemaPromise = (async () => {
+      const columns = await env.DB.prepare("PRAGMA table_info(orders)").all();
+      const hasOrderDate = (columns.results || []).some(column => column.name === "order_date");
+      if (!hasOrderDate) {
+        await env.DB.prepare("ALTER TABLE orders ADD COLUMN order_date TEXT").run();
+      }
+    })().catch(err => {
+      orderDateSchemaPromise = null;
+      throw err;
+    });
+  }
+  return orderDateSchemaPromise;
+}
+
+function normalizeOrderDate(value) {
+  const raw = String(value || "").trim();
+  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(raw);
+  if (!match) return null;
+  const day = Number(match[1]), month = Number(match[2]), year = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return `${match[3]}-${match[2]}-${match[1]}`;
 }
 
 async function ensureSessionSchema(env) {
@@ -200,8 +228,8 @@ function validProduct(body) {
   if (!sku || sku.length > 60) return { error: "Kode wajib diisi (maksimal 60 karakter)." };
   if (!name || name.length > 150) return { error: "Nama produk wajib diisi (maksimal 150 karakter)." };
   if (variant.length > 100) return { error: "Varian terlalu panjang." };
-  if (!Number.isFinite(price) || price < 0 || price > 1000000000000) {
-    return { error: "Harga produk tidak valid." };
+  if (!Number.isSafeInteger(price) || price < 0 || price > 1000000000000) {
+    return { error: "Harga produk harus berupa bilangan bulat Rupiah yang valid." };
   }
   if (!Number.isSafeInteger(stock) || stock < 0 || stock > 1000000000) {
     return { error: "Stok harus berupa bilangan bulat minimal 0." };
@@ -315,6 +343,7 @@ async function api(request, env, path) {
     const supplied = request.headers.get("X-Capstify-Backup-Token") || "";
     if (!env.BACKUP_API_TOKEN || !equal(supplied, env.BACKUP_API_TOKEN)) return json({ success: false, message: "Akses layanan backup ditolak." }, 403);
     await ensureAddonSchema(env);
+    await ensureOrderDateSchema(env);
 
     if (method === "POST" && path === "/api/internal/backup/queue") {
       const id = randomHex(16);
@@ -575,8 +604,31 @@ async function api(request, env, path) {
     return json({ success: true, message: `Stok ${product.sku} berhasil diatur menjadi ${target}.` });
   }
 
+  // APK: ambil pesanan website agar status dan riwayat tampil konsisten di kedua perangkat.
+  if (method === "GET" && path === "/api/apk/orders") {
+    await ensureOrderDateSchema(env);
+    const result = await env.DB.prepare(`
+      SELECT o.id, o.order_number, o.platform, o.customer_name, o.customer_phone,
+             o.shipping_address, o.total_amount, o.order_status,
+             COALESCE(o.order_date, date(o.created_at)) AS order_date,
+             COALESCE(sh.courier, '') AS courier,
+             COALESCE(sh.tracking_number, '') AS tracking_number,
+             COALESCE(GROUP_CONCAT(oi.product_name || CASE WHEN COALESCE(oi.variant,'') = '' THEN '' ELSE ' - ' || oi.variant END, ', '), '') AS product,
+             COALESCE(SUM(oi.quantity), 0) AS quantity,
+             COUNT(oi.id) AS item_count
+      FROM orders o
+      LEFT JOIN shipments sh ON sh.order_id = o.id
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.deleted_at IS NULL
+      GROUP BY o.id
+      ORDER BY o.id DESC LIMIT 300
+    `).all();
+    return json({ success: true, orders: result.results || [] });
+  }
+
   // APK: buat pesanan langsung berstatus processing; stok dipotong tepat satu kali saat dibuat.
   if (method === "POST" && path === "/api/apk/orders") {
+    await ensureOrderDateSchema(env);
     const b = await readBody(request);
     if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
 
@@ -594,19 +646,21 @@ async function api(request, env, path) {
     const shippingAddress = String(b.address || "").trim().slice(0, 1000);
     const courier = String(b.courier || "").trim().slice(0, 100);
     const trackingNumber = String(b.trackingNumber || "").trim().slice(0, 100);
+    const orderDate = normalizeOrderDate(b.orderDate);
     const payment = b.paymentStatus === "paid" ? "paid" : "unpaid";
 
     if (!orderNumber || !platform ||
         !Number.isSafeInteger(productId) || productId < 1 ||
         !Number.isSafeInteger(quantity) || quantity < 1 ||
-        !customerName || !shippingAddress || !courier || !trackingNumber) {
-      return json({ success: false, message: "Lengkapi seluruh informasi pesanan, penerima, kurir, dan nomor resi." }, 400);
+        !customerName || !shippingAddress || !courier || !trackingNumber || !orderDate) {
+      return json({ success: false, message: "Lengkapi seluruh informasi pesanan, tanggal, penerima, kurir, dan nomor resi dengan benar." }, 400);
     }
 
     // Idempotensi: jika respons request sebelumnya terputus, jangan buat order atau potong stok lagi.
     const existing = await env.DB.prepare(`
-      SELECT o.id, o.order_status, o.customer_name, o.platform,
-             oi.product_id, oi.quantity, sh.tracking_number
+      SELECT o.id, o.order_status, o.customer_name, o.customer_phone,
+             o.shipping_address, COALESCE(o.order_date, date(o.created_at)) AS order_date, o.platform,
+             oi.product_id, oi.quantity, sh.courier, sh.tracking_number
       FROM orders o
       LEFT JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN shipments sh ON sh.order_id = o.id
@@ -617,6 +671,10 @@ async function api(request, env, path) {
           Number(existing.quantity) === quantity &&
           String(existing.customer_name || "") === customerName &&
           String(existing.platform || "") === platform &&
+          String(existing.customer_phone || "") === customerPhone &&
+          String(existing.shipping_address || "") === shippingAddress &&
+          String(existing.order_date || "") === orderDate &&
+          String(existing.courier || "") === courier &&
           String(existing.tracking_number || "") === trackingNumber &&
           ["processing", "shipped", "delivered"].includes(String(existing.order_status || "").toLowerCase())) {
         return json({
@@ -638,49 +696,53 @@ async function api(request, env, path) {
 
     const price = Number(product.price);
     const total = price * quantity;
-    if (!Number.isSafeInteger(total) || total > 1000000000000)
-      return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+    if (!Number.isSafeInteger(price) || price < 0 || !Number.isSafeInteger(total) || total > 1000000000000)
+      return json({ success: false, message: "Harga produk harus berupa bilangan bulat Rupiah. Periksa harga produk di website." }, 400);
 
     try {
-      const results = await env.DB.batch([
-        env.DB.prepare(`
-          INSERT INTO orders
-            (order_number, platform, customer_name, customer_phone,
-             shipping_address, total_amount, payment_status, order_status)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'processing')
-        `).bind(orderNumber, platform, customerName, customerPhone, shippingAddress, total, payment),
+      await env.DB.batch([
+        // Conditional stock update is the gate: if it changes no row, no order or history is inserted.
         env.DB.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?")
           .bind(quantity, productId, quantity),
         env.DB.prepare(`
+          INSERT INTO orders
+            (order_number, platform, customer_name, customer_phone,
+             shipping_address, total_amount, payment_status, order_status, order_date)
+          SELECT ?, ?, ?, ?, ?, ?, ?, 'processing', ? WHERE changes() = 1
+        `).bind(orderNumber, platform, customerName, customerPhone, shippingAddress, total, payment, orderDate),
+        env.DB.prepare(`
           INSERT INTO order_items
             (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
-          VALUES ((SELECT id FROM orders WHERE order_number = ?), ?, ?, ?, ?, ?, ?, ?)
-        `).bind(orderNumber, productId, product.sku, product.name, product.variant || "", quantity, price, total),
+          SELECT o.id, ?, ?, ?, ?, ?, ?, ? FROM orders o WHERE o.order_number = ?
+        `).bind(productId, product.sku, product.name, product.variant || "", quantity, price, total, orderNumber),
         env.DB.prepare(`
           INSERT INTO shipments (order_id, courier, tracking_number, shipping_status)
-          VALUES ((SELECT id FROM orders WHERE order_number = ?), ?, ?, 'pending')
-        `).bind(orderNumber, courier, trackingNumber),
+          SELECT o.id, ?, ?, 'pending' FROM orders o WHERE o.order_number = ?
+        `).bind(courier, trackingNumber, orderNumber),
         env.DB.prepare(`
           INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes)
-          VALUES (?, 'out', ?, ?, ?)
-        `).bind(productId, quantity, orderNumber, `Stok keluar saat pesanan ${orderNumber} diproses melalui APK`),
+          SELECT ?, 'out', ?, ?, ? WHERE EXISTS (SELECT 1 FROM orders WHERE order_number = ?)
+        `).bind(productId, quantity, orderNumber, `Stok keluar saat pesanan ${orderNumber} diproses melalui APK`, orderNumber),
         env.DB.prepare(`
           INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
-          VALUES (?, 'create', 'order', (SELECT id FROM orders WHERE order_number = ?), ?)
-        `).bind(user.id, orderNumber, `Pesanan ${orderNumber} dibuat melalui APK dan berstatus diproses`)
+          SELECT ?, 'create', 'order', o.id, ? FROM orders o WHERE o.order_number = ?
+        `).bind(user.id, `Pesanan ${orderNumber} dibuat melalui APK dan berstatus diproses`, orderNumber)
       ]);
-      const orderId = Number(results?.[0]?.meta?.last_row_id || 0);
       const saved = await env.DB.prepare("SELECT id FROM orders WHERE order_number = ?").bind(orderNumber).first();
+      if (!saved) {
+        return json({ success: false, message: "Stok berubah saat pesanan diproses. Pesanan tidak disimpan; muat ulang stok lalu coba lagi." }, 409);
+      }
       return json({
-        success: true, orderId: Number(saved?.id || orderId),
+        success: true, orderId: Number(saved.id),
         orderStatus: "processing",
         message: "Pesanan berhasil dicatat sebagai Diproses."
       }, 201);
     } catch (e) {
       if (String(e).toLowerCase().includes("unique")) {
         const retry = await env.DB.prepare(`
-          SELECT o.id, o.order_status, o.customer_name, o.platform,
-                 oi.product_id, oi.quantity, sh.tracking_number
+          SELECT o.id, o.order_status, o.customer_name, o.customer_phone,
+                 o.shipping_address, COALESCE(o.order_date, date(o.created_at)) AS order_date, o.platform,
+                 oi.product_id, oi.quantity, sh.courier, sh.tracking_number
           FROM orders o
           LEFT JOIN order_items oi ON oi.order_id = o.id
           LEFT JOIN shipments sh ON sh.order_id = o.id
@@ -690,6 +752,10 @@ async function api(request, env, path) {
             Number(retry.quantity) === quantity &&
             String(retry.customer_name || "") === customerName &&
             String(retry.platform || "") === platform &&
+            String(retry.customer_phone || "") === customerPhone &&
+            String(retry.shipping_address || "") === shippingAddress &&
+            String(retry.order_date || "") === orderDate &&
+            String(retry.courier || "") === courier &&
             String(retry.tracking_number || "") === trackingNumber &&
             ["processing", "shipped", "delivered"].includes(String(retry.order_status || "").toLowerCase())) {
           return json({ success: true, orderId: Number(retry.id), orderStatus: String(retry.order_status).toLowerCase(), message: "Pesanan sudah tersinkron sebelumnya." });
@@ -753,8 +819,8 @@ async function api(request, env, path) {
     const price = Number(product.price);
     const total = price * quantity;
 
-    if (!Number.isSafeInteger(total) || total > 1000000000000) {
-      return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+    if (!Number.isSafeInteger(price) || price < 0 || !Number.isSafeInteger(total) || total > 1000000000000) {
+      return json({ success: false, message: "Harga produk harus berupa bilangan bulat Rupiah." }, 400);
     }
 
     try {
@@ -843,9 +909,10 @@ async function api(request, env, path) {
   }
 
   if (method === "GET" && path === "/api/orders") {
+    await ensureOrderDateSchema(env);
     const result = await env.DB.prepare(`
       SELECT o.id, o.order_number, o.platform, o.total_amount,
-             o.payment_status, o.order_status, o.created_at, sh.tracking_number,
+             o.payment_status, o.order_status, o.order_date, o.created_at, sh.tracking_number,
              (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
       FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id WHERE o.deleted_at IS NULL ORDER BY o.id DESC LIMIT 300
     `).all();
@@ -869,6 +936,7 @@ async function api(request, env, path) {
       const product = await env.DB.prepare("SELECT id, sku, name, variant, price FROM products WHERE id = ?").bind(productId).first();
       if (!product) return json({ success: false, message: "Salah satu produk tidak ditemukan." }, 404);
       const price = Number(product.price), subtotal = price * qty;
+      if (!Number.isSafeInteger(price) || price < 0) return json({ success: false, message: "Harga produk harus berupa bilangan bulat Rupiah. Periksa harga produk terlebih dahulu." }, 400);
       total += subtotal;
       normalized.push({ product, qty, price, subtotal });
     }
@@ -900,6 +968,7 @@ async function api(request, env, path) {
     const oldStatus = String(order.order_status || "new").toLowerCase();
     if (oldStatus === nextStatus) return json({ success: true, message: "Status pesanan tidak berubah." });
     if (["cancelled", "delivered"].includes(oldStatus)) return json({ success: false, message: "Pesanan yang sudah dibatalkan atau selesai tidak dapat diubah." }, 400);
+
     const items = await env.DB.prepare("SELECT product_id, sku, quantity FROM order_items WHERE order_id = ?").bind(orderId).all();
     const rows = items.results || [];
     const stockMap = new Map();
@@ -912,36 +981,79 @@ async function api(request, env, path) {
     const stockRows = Array.from(stockMap.values());
     const wasProcessed = ["processing", "shipped"].includes(oldStatus);
     const willProcess = ["processing", "shipped", "delivered"].includes(nextStatus);
+
+    // The order-state update is the one-time gate. Every stock statement checks changes()
+    // from the immediately preceding statement, so concurrent retries cannot deduct/restore twice.
     const statements = [];
     if (!wasProcessed && willProcess) {
-      for (const item of stockRows) {
-        const product = await env.DB.prepare("SELECT stock FROM products WHERE id = ?").bind(item.product_id).first();
-        if (!product || Number(product.stock) < Number(item.quantity)) return json({ success: false, message: `Stok ${item.sku} tidak mencukupi untuk memproses pesanan.` }, 400);
+      statements.push(env.DB.prepare(`
+        UPDATE orders SET order_status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND LOWER(COALESCE(order_status,'new')) = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM (
+              SELECT product_id, SUM(quantity) AS required_qty
+              FROM order_items WHERE order_id = ? GROUP BY product_id
+            ) required
+            LEFT JOIN products p ON p.id = required.product_id
+            WHERE p.id IS NULL OR p.stock < required.required_qty
+          )
+      `).bind(nextStatus, orderId, oldStatus, orderId));
+      if (stockRows.length) {
+        statements.push(env.DB.prepare(`
+          UPDATE products
+          SET stock = stock - (SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = ? AND oi.product_id = products.id)
+          WHERE id IN (SELECT product_id FROM order_items WHERE order_id = ?)
+            AND changes() = 1
+        `).bind(orderId, orderId));
+        statements.push(env.DB.prepare(`
+          INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes)
+          SELECT oi.product_id, 'out', SUM(oi.quantity), ?, ?
+          FROM order_items oi
+          WHERE oi.order_id = ? AND changes() = ?
+          GROUP BY oi.product_id
+        `).bind(order.order_number, `Stok keluar untuk pesanan ${order.order_number}`, orderId, stockRows.length));
       }
-      for (const item of stockRows) {
-        statements.push(env.DB.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?").bind(item.quantity, item.product_id, item.quantity));
-        statements.push(env.DB.prepare(`INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes) VALUES (?, 'out', ?, ?, ?)`)
-          .bind(item.product_id, item.quantity, order.order_number, `Stok keluar untuk pesanan ${order.order_number}`));
+    } else {
+      statements.push(env.DB.prepare(`
+        UPDATE orders SET order_status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND LOWER(COALESCE(order_status,'new')) = ?
+      `).bind(nextStatus, orderId, oldStatus));
+      if (wasProcessed && nextStatus === "cancelled" && stockRows.length) {
+        statements.push(env.DB.prepare(`
+          UPDATE products
+          SET stock = stock + (SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = ? AND oi.product_id = products.id)
+          WHERE id IN (SELECT product_id FROM order_items WHERE order_id = ?)
+            AND changes() = 1
+        `).bind(orderId, orderId));
+        statements.push(env.DB.prepare(`
+          INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes)
+          SELECT oi.product_id, 'in', SUM(oi.quantity), ?, ?
+          FROM order_items oi
+          WHERE oi.order_id = ? AND changes() = ?
+          GROUP BY oi.product_id
+        `).bind(order.order_number, `Pengembalian stok pesanan ${order.order_number} dibatalkan`, orderId, stockRows.length));
       }
     }
-    if (wasProcessed && nextStatus === "cancelled") {
-      for (const item of rows) {
-        statements.push(env.DB.prepare("UPDATE products SET stock = stock + ? WHERE id = ?").bind(item.quantity, item.product_id));
-        statements.push(env.DB.prepare(`INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes) VALUES (?, 'in', ?, ?, ?)`)
-          .bind(item.product_id, item.quantity, order.order_number, `Pengembalian stok pesanan ${order.order_number} dibatalkan`));
-      }
-    }
+
+    const expectedPreviousChanges = stockRows.length && ((!wasProcessed && willProcess) || (wasProcessed && nextStatus === "cancelled"))
+      ? stockRows.length : 1;
     statements.push(env.DB.prepare(`
       UPDATE shipments
       SET shipping_status = ?,
           shipped_at = CASE WHEN ? = 'shipped' THEN COALESCE(shipped_at, CURRENT_TIMESTAMP) ELSE shipped_at END,
           delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, CURRENT_TIMESTAMP) ELSE delivered_at END
-      WHERE order_id = ?
-    `).bind(nextStatus === "delivered" ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, nextStatus, orderId));
-    statements.push(env.DB.prepare("UPDATE orders SET order_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(nextStatus, orderId));
-    statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'update_status', 'order', ?, ?)`)
-      .bind(user.id, orderId, `Status pesanan ${order.order_number}: ${oldStatus} menjadi ${nextStatus}`));
+      WHERE order_id = ? AND changes() = ?
+    `).bind(nextStatus === "delivered" ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, nextStatus, orderId, expectedPreviousChanges));
+    statements.push(env.DB.prepare(`
+      INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+      SELECT ?, 'update_status', 'order', ?, ? WHERE changes() = 1
+    `).bind(user.id, orderId, `Status pesanan ${order.order_number}: ${oldStatus} menjadi ${nextStatus}`));
     await env.DB.batch(statements);
+
+    const current = await env.DB.prepare("SELECT order_status FROM orders WHERE id = ?").bind(orderId).first();
+    if (String(current?.order_status || "").toLowerCase() !== nextStatus) {
+      return json({ success: false, message: willProcess && !wasProcessed ? "Stok tidak mencukupi atau status pesanan baru saja berubah. Muat ulang lalu coba lagi." : "Status pesanan baru saja berubah. Muat ulang daftar pesanan." }, 409);
+    }
     return json({ success: true, message: nextStatus === "cancelled" && wasProcessed ? "Pesanan dibatalkan dan stok dikembalikan." : "Status pesanan diperbarui." });
   }
 
