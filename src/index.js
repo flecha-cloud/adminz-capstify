@@ -575,7 +575,133 @@ async function api(request, env, path) {
     return json({ success: true, message: `Stok ${product.sku} berhasil diatur menjadi ${target}.` });
   }
 
-  // APK: buat pesanan setelah paket diserahkan ke kurir
+  // APK: buat pesanan langsung berstatus processing; stok dipotong tepat satu kali saat dibuat.
+  if (method === "POST" && path === "/api/apk/orders") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+
+    const orderNumber = String(b.orderNumber || "").trim().slice(0, 80);
+    const platformInput = String(b.platform || "").trim();
+    const platform = ({
+      "Web": "Website", "Website": "Website",
+      "TikTok": "TikTok Shop", "TikTok Shop": "TikTok Shop",
+      "Shopee": "Shopee"
+    })[platformInput];
+    const productId = Number(b.productId);
+    const quantity = Number(b.quantity);
+    const customerName = String(b.customerName || "").trim().slice(0, 150);
+    const customerPhone = String(b.customerPhone || "").trim().slice(0, 40);
+    const shippingAddress = String(b.address || "").trim().slice(0, 1000);
+    const courier = String(b.courier || "").trim().slice(0, 100);
+    const trackingNumber = String(b.trackingNumber || "").trim().slice(0, 100);
+    const payment = b.paymentStatus === "paid" ? "paid" : "unpaid";
+
+    if (!orderNumber || !platform ||
+        !Number.isSafeInteger(productId) || productId < 1 ||
+        !Number.isSafeInteger(quantity) || quantity < 1 ||
+        !customerName || !shippingAddress || !courier || !trackingNumber) {
+      return json({ success: false, message: "Lengkapi seluruh informasi pesanan, penerima, kurir, dan nomor resi." }, 400);
+    }
+
+    // Idempotensi: jika respons request sebelumnya terputus, jangan buat order atau potong stok lagi.
+    const existing = await env.DB.prepare(`
+      SELECT o.id, o.order_status, o.customer_name, o.platform,
+             oi.product_id, oi.quantity, sh.tracking_number
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      LEFT JOIN shipments sh ON sh.order_id = o.id
+      WHERE o.order_number = ? LIMIT 1
+    `).bind(orderNumber).first();
+    if (existing) {
+      if (Number(existing.product_id) === productId &&
+          Number(existing.quantity) === quantity &&
+          String(existing.customer_name || "") === customerName &&
+          String(existing.platform || "") === platform &&
+          String(existing.tracking_number || "") === trackingNumber &&
+          ["processing", "shipped", "delivered"].includes(String(existing.order_status || "").toLowerCase())) {
+        return json({
+          success: true, orderId: Number(existing.id),
+          orderStatus: String(existing.order_status).toLowerCase(),
+          message: "Pesanan sudah tersinkron sebelumnya."
+        });
+      }
+      return json({ success: false, message: "Nomor pesanan sudah digunakan oleh pesanan lain." }, 409);
+    }
+
+    const product = await env.DB.prepare(
+      "SELECT id, sku, name, variant, price, stock FROM products WHERE id = ?"
+    ).bind(productId).first();
+    if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
+    if (Number(product.stock) < quantity) {
+      return json({ success: false, message: `Stok ${product.sku} tidak mencukupi. Tersedia: ${product.stock}.` }, 400);
+    }
+
+    const price = Number(product.price);
+    const total = price * quantity;
+    if (!Number.isSafeInteger(total) || total > 1000000000000)
+      return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+
+    try {
+      const results = await env.DB.batch([
+        env.DB.prepare(`
+          INSERT INTO orders
+            (order_number, platform, customer_name, customer_phone,
+             shipping_address, total_amount, payment_status, order_status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'processing')
+        `).bind(orderNumber, platform, customerName, customerPhone, shippingAddress, total, payment),
+        env.DB.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?")
+          .bind(quantity, productId, quantity),
+        env.DB.prepare(`
+          INSERT INTO order_items
+            (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
+          VALUES ((SELECT id FROM orders WHERE order_number = ?), ?, ?, ?, ?, ?, ?, ?)
+        `).bind(orderNumber, productId, product.sku, product.name, product.variant || "", quantity, price, total),
+        env.DB.prepare(`
+          INSERT INTO shipments (order_id, courier, tracking_number, shipping_status)
+          VALUES ((SELECT id FROM orders WHERE order_number = ?), ?, ?, 'pending')
+        `).bind(orderNumber, courier, trackingNumber),
+        env.DB.prepare(`
+          INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes)
+          VALUES (?, 'out', ?, ?, ?)
+        `).bind(productId, quantity, orderNumber, `Stok keluar saat pesanan ${orderNumber} diproses melalui APK`),
+        env.DB.prepare(`
+          INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+          VALUES (?, 'create', 'order', (SELECT id FROM orders WHERE order_number = ?), ?)
+        `).bind(user.id, orderNumber, `Pesanan ${orderNumber} dibuat melalui APK dan berstatus diproses`)
+      ]);
+      const orderId = Number(results?.[0]?.meta?.last_row_id || 0);
+      const saved = await env.DB.prepare("SELECT id FROM orders WHERE order_number = ?").bind(orderNumber).first();
+      return json({
+        success: true, orderId: Number(saved?.id || orderId),
+        orderStatus: "processing",
+        message: "Pesanan berhasil dicatat sebagai Diproses."
+      }, 201);
+    } catch (e) {
+      if (String(e).toLowerCase().includes("unique")) {
+        const retry = await env.DB.prepare(`
+          SELECT o.id, o.order_status, o.customer_name, o.platform,
+                 oi.product_id, oi.quantity, sh.tracking_number
+          FROM orders o
+          LEFT JOIN order_items oi ON oi.order_id = o.id
+          LEFT JOIN shipments sh ON sh.order_id = o.id
+          WHERE o.order_number = ? LIMIT 1
+        `).bind(orderNumber).first();
+        if (retry && Number(retry.product_id) === productId &&
+            Number(retry.quantity) === quantity &&
+            String(retry.customer_name || "") === customerName &&
+            String(retry.platform || "") === platform &&
+            String(retry.tracking_number || "") === trackingNumber &&
+            ["processing", "shipped", "delivered"].includes(String(retry.order_status || "").toLowerCase())) {
+          return json({ success: true, orderId: Number(retry.id), orderStatus: String(retry.order_status).toLowerCase(), message: "Pesanan sudah tersinkron sebelumnya." });
+        }
+        return json({ success: false, message: "Nomor pesanan sudah digunakan." }, 409);
+      }
+      console.error(e);
+      return json({ success: false, message: "Gagal menyimpan pesanan ke website." }, 500);
+    }
+  }
+
+  // Kompatibilitas untuk APK versi lama yang masih memakai endpoint complete-order.
   if (method === "POST" && path === "/api/apk/complete-order") {
     const b = await readBody(request);
     if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
@@ -805,6 +931,13 @@ async function api(request, env, path) {
           .bind(item.product_id, item.quantity, order.order_number, `Pengembalian stok pesanan ${order.order_number} dibatalkan`));
       }
     }
+    statements.push(env.DB.prepare(`
+      UPDATE shipments
+      SET shipping_status = ?,
+          shipped_at = CASE WHEN ? = 'shipped' THEN COALESCE(shipped_at, CURRENT_TIMESTAMP) ELSE shipped_at END,
+          delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, CURRENT_TIMESTAMP) ELSE delivered_at END
+      WHERE order_id = ?
+    `).bind(nextStatus === "delivered" ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, nextStatus, orderId));
     statements.push(env.DB.prepare("UPDATE orders SET order_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(nextStatus, orderId));
     statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'update_status', 'order', ?, ?)`)
       .bind(user.id, orderId, `Status pesanan ${order.order_number}: ${oldStatus} menjadi ${nextStatus}`));
@@ -909,7 +1042,8 @@ async function api(request, env, path) {
       LEFT JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN products p ON p.id = oi.product_id
       LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.deleted_at IS NULL AND date(o.created_at, '+7 hours') BETWEEN ? AND ?
+      WHERE o.deleted_at IS NULL AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
+        AND date(o.created_at, '+7 hours') BETWEEN ? AND ?
       ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
     const rows = result.results || [];
     const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE deleted_at IS NULL AND date(created_at, '+7 hours') BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
@@ -928,14 +1062,10 @@ async function api(request, env, path) {
   }
 
   if (method === "DELETE" && path === "/api/stock-movements") {
-    const b = await readBody(request);
-    const ids = Array.isArray(b?.ids) ? [...new Set(b.ids.map(Number))] : [];
-    if (!ids.length || ids.length > 200 || ids.some(id => !Number.isSafeInteger(id) || id < 1))
-      return json({ success: false, message: "Pilihan riwayat stok tidak valid." }, 400);
-    const statements = ids.map(id => env.DB.prepare("DELETE FROM stock_movements WHERE id = ?").bind(id));
-    statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, description) VALUES (?, 'delete', 'stock_movement', ?)`).bind(user.id, `Menghapus ${ids.length} riwayat pergerakan stok`));
-    await env.DB.batch(statements);
-    return json({ success: true, message: `${ids.length} riwayat stok berhasil dihapus. Stok produk tidak berubah.` });
+    return json({
+      success: false,
+      message: "Riwayat pergerakan stok tidak dapat dihapus karena menjadi dasar audit stok. Jika ada kesalahan, buat penyesuaian stok dengan catatan koreksi."
+    }, 409);
   }
 
   if (method === "POST" && path === "/api/stock-adjustments") {
@@ -1101,8 +1231,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   <section id="stockPage" class="hidden">
    <div class="section-head"><div><h2>Pergerakan Stok</h2><p class="muted">Riwayat stok masuk dan keluar.</p></div><div><button id="adjustStockButton" class="secondary" type="button">＋ Stok Masuk/Keluar</button> <button id="setStockButton" class="primary" type="button">⚙ Atur Stok Fisik</button></div></div>
-   <div class="toolbar stock-toolbar"><button id="refreshStock" class="secondary" type="button">↻ Muat ulang</button><label class="stock-select-all"><input id="selectAllStock" type="checkbox"> Pilih semua</label><span id="stockSelectionCount" class="muted">0 dipilih</span><button id="deleteSelectedStock" class="secondary" type="button" disabled>Hapus pilihan</button></div>
-   <div class="table-wrap"><table><thead><tr><th>Pilih</th><th>Waktu</th><th>Kode</th><th>Produk</th><th>Jenis</th><th>Jumlah</th><th>Referensi</th><th>Catatan</th></tr></thead><tbody id="stockBody"><tr><td colspan="8" class="empty">Memuat riwayat...</td></tr></tbody></table></div>
+   <div class="toolbar"><button id="refreshStock" class="secondary" type="button">↻ Muat ulang</button></div>
+    <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Kode</th><th>Produk</th><th>Jenis</th><th>Jumlah</th><th>Referensi</th><th>Catatan</th></tr></thead><tbody id="stockBody"><tr><td colspan="7" class="empty">Memuat riwayat...</td></tr></tbody></table></div>
   </section>
 
   <section id="ordersPage" class="hidden">
@@ -1203,7 +1333,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   "use strict";
   const $ = (id) => document.getElementById(id);
   let products = [];
-  let selectedStockIds = new Set();
   let editingId = null;
   let toastTimer = null;
 
@@ -1494,38 +1623,19 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     }
   }
 
-  function syncStockSelection() {
-    const rows = [...$("stockBody").querySelectorAll("[data-stock-id]")];
-    const chosen = rows.filter(row => selectedStockIds.has(Number(row.dataset.stockId)));
-    $("stockSelectionCount").textContent = selectedStockIds.size + " dipilih";
-    $("deleteSelectedStock").disabled = selectedStockIds.size === 0;
-    $("selectAllStock").checked = rows.length > 0 && chosen.length === rows.length;
-    $("selectAllStock").indeterminate = chosen.length > 0 && chosen.length < rows.length;
-    rows.forEach(row => {
-      const checkbox = row.querySelector(".stock-check");
-      if (checkbox) checkbox.checked = selectedStockIds.has(Number(row.dataset.stockId));
-    });
-  }
-
   async function loadStockMovements() {
-    $("stockBody").innerHTML = '<tr><td colspan="8" class="empty">Memuat riwayat...</td></tr>';
-    $("selectAllStock").checked = false;
-    $("selectAllStock").indeterminate = false;
+    $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Memuat riwayat...</td></tr>';
     try {
       const data = await apiFetch("/api/stock-movements");
       const rows = data.movements || [];
-      const visible = new Set(rows.map(row => Number(row.id)));
-      selectedStockIds = new Set([...selectedStockIds].filter(id => visible.has(id)));
       if (!rows.length) {
-        $("stockBody").innerHTML = '<tr><td colspan="8" class="empty">Belum ada pergerakan stok.</td></tr>';
-        syncStockSelection();
+        $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Belum ada pergerakan stok.</td></tr>';
         return;
       }
       $("stockBody").innerHTML = rows.map(row => {
         const incoming = row.movement_type === "in";
         const date = row.created_at ? new Date(row.created_at).toLocaleString("id-ID") : "-";
-        return \`<tr data-stock-id="\${Number(row.id)}">
-          <td><input class="stock-check" type="checkbox" data-stock-check="\${Number(row.id)}" aria-label="Pilih riwayat stok"></td>
+        return \`<tr>
           <td>\${escapeHtml(date)}</td>
           <td><strong>\${escapeHtml(row.sku || "-")}</strong></td>
           <td>\${escapeHtml(row.name || "-")} \${escapeHtml(row.variant || "")}</td>
@@ -1535,49 +1645,10 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
           <td>\${escapeHtml(row.notes || "-")}</td>
         </tr>\`;
       }).join("");
-      $("stockBody").querySelectorAll("[data-stock-check]").forEach(checkbox => {
-        checkbox.addEventListener("change", () => {
-          const id = Number(checkbox.dataset.stockCheck);
-          if (checkbox.checked) selectedStockIds.add(id);
-          else selectedStockIds.delete(id);
-          syncStockSelection();
-        });
-      });
-      syncStockSelection();
     } catch (error) {
-      $("stockBody").innerHTML = '<tr><td colspan="8" class="empty">' + escapeHtml(error.message) + '</td></tr>';
-      syncStockSelection();
+      $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">' + escapeHtml(error.message) + '</td></tr>';
     }
   }
-
-  $("selectAllStock").addEventListener("change", () => {
-    $("stockBody").querySelectorAll("[data-stock-id]").forEach(row => {
-      const id = Number(row.dataset.stockId);
-      if ($("selectAllStock").checked) selectedStockIds.add(id);
-      else selectedStockIds.delete(id);
-    });
-    syncStockSelection();
-  });
-
-  $("deleteSelectedStock").addEventListener("click", async () => {
-    const ids = [...selectedStockIds];
-    if (!ids.length) return;
-    if (!confirm("Hapus " + ids.length + " riwayat stok yang dipilih? Stok produk tidak akan berubah.")) return;
-    const button = $("deleteSelectedStock");
-    button.disabled = true;
-    try {
-      const result = await apiFetch("/api/stock-movements", {
-        method: "DELETE",
-        body: { ids }
-      });
-      selectedStockIds.clear();
-      showToast(result.message || "Riwayat stok berhasil dihapus.");
-      await loadStockMovements();
-    } catch (error) {
-      showToast(error.message);
-      syncStockSelection();
-    }
-  });
 
   $("refreshStock").addEventListener("click", loadStockMovements);
   $("adjustStockButton").addEventListener("click", async () => {
