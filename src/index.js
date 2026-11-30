@@ -214,7 +214,8 @@ async function dashboardStats(env) {
        WHERE deleted_at IS NULL AND LOWER(COALESCE(order_status,'new'))
        NOT IN ('shipped','delivered','completed','cancelled')) AS pending,
       (SELECT COALESCE(SUM(total_amount),0) FROM orders
-       WHERE deleted_at IS NULL AND date(created_at, '+7 hours') = date('now', '+7 hours')) AS revenue
+       WHERE deleted_at IS NULL AND COALESCE(stock_deducted,0) = 1 AND LOWER(COALESCE(order_status,'')) != 'cancelled'
+         AND date(created_at, '+7 hours') = date('now', '+7 hours')) AS revenue
   `).first();
 }
 
@@ -1148,7 +1149,7 @@ async function api(request, env, path) {
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
       return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
-    const result = await env.DB.prepare(`SELECT o.order_number, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.created_at, o.platform, o.total_amount, sh.tracking_number, oi.sku, oi.product_name, oi.variant, oi.quantity, oi.unit_price, oi.subtotal, oi.product_id,
+    const result = await env.DB.prepare(`SELECT o.order_number, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.created_at, o.platform, o.total_amount, o.payment_method, o.order_status, sh.tracking_number, oi.sku, oi.product_name, oi.variant, oi.quantity, oi.unit_price, oi.subtotal, oi.product_id,
       COALESCE(p.stock, 0) + COALESCE((
         SELECT SUM(CASE WHEN sm.movement_type = 'out' THEN sm.quantity WHEN sm.movement_type = 'in' THEN -sm.quantity ELSE 0 END)
         FROM stock_movements sm
@@ -1160,11 +1161,11 @@ async function api(request, env, path) {
       LEFT JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN products p ON p.id = oi.product_id
       LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.deleted_at IS NULL AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
+      WHERE o.deleted_at IS NULL AND COALESCE(o.stock_deducted,0) = 1 AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
         AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
       ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
     const rows = result.results || [];
-    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE deleted_at IS NULL AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
+    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE deleted_at IS NULL AND COALESCE(stock_deducted,0) = 1 AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
     return json({ success: true, from, to, summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0) }, rows });
   }
 
@@ -1918,16 +1919,16 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function downloadBlob(blob, filename){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
-  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
-  function reportDocumentRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",x.product_name||"-",Number(x.stock_after||0)+Number(x.quantity||0),Number(x.stock_after||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
+  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
+  function reportDocumentRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.product_name||"-",Number(x.stock_after||0)+Number(x.quantity||0),Number(x.stock_after||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
 
   function buildReportVisual(range,data){
     const wrap=document.createElement("div");
     wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:18px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
     const rows=reportDocumentRows(data.rows||[]);
-    const headers=["No.","Tanggal","No. Pesanan","Platform","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
+    const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
     const esc=v=>escapeHtml(String(v??"—"));
-    const colWidths=[5,11,15,10,22,8,8,11,10];
+    const colWidths=[4,9,13,8,12,18,7,7,11,11];
     wrap.innerHTML=\`<div style="width:100%;padding:16px;background:#fff;border:1px solid #e5e7eb;box-sizing:border-box">
       <div style="font-size:14px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
       <h1 style="font-size:22px;margin:7px 0;color:#111827">\${reportTitle()}</h1>
@@ -1939,7 +1940,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       <table style="display:table;width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;border-spacing:0;font-size:12px">
        <colgroup>\${colWidths.map(w=>\`<col style="width:\${w}%">\`).join("")}</colgroup>
        <thead><tr>\${headers.map(h=>\`<th style="box-sizing:border-box;padding:10px 5px;text-align:center;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;word-break:break-word;background:#6d28d9;border:1px solid #5b21b6;color:#ffffff;font-size:12px;line-height:1.25;font-weight:700">\${h}</th>\`).join("")}</tr></thead>
-       <tbody>\${rows.map((r,i)=>\`<tr>\${r.map((v,j)=>\`<td style="box-sizing:border-box;width:\${colWidths[j]}%;padding:9px 5px;text-align:center!important;text-align-last:center;vertical-align:middle;border:1px solid #e5e7eb;color:#374151;background:\${i%2===0?"#ffffff":"#f9f7ff"};white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:11px">\${esc([0,5,6].includes(j)?number(v):[7,8].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
+       <tbody>\${rows.map((r,i)=>\`<tr>\${r.map((v,j)=>\`<td style="box-sizing:border-box;width:\${colWidths[j]}%;padding:9px 5px;text-align:center!important;text-align-last:center;vertical-align:middle;border:1px solid #e5e7eb;color:#374151;background:\${i%2===0?"#ffffff":"#f9f7ff"};white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:11px">\${esc([0,6,7].includes(j)?number(v):[8,9].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
       </table>
       <div style="font-size:11px;color:#9ca3af;margin-top:18px;text-align:center">Rekap Penjualan Capstify</div>
      </div>\`;
@@ -1950,25 +1951,25 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
     try{
       const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
-      $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (tidak termasuk pesanan batal): \${money(d.summary.revenue)}\`;
+      $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (pesanan yang sudah dikemas): \${money(d.summary.revenue)}\`;
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
-      const headers=["No.","Tanggal","No. Pesanan","Platform","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
+      const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
       const table=reportTableRows(d.rows||[]);
-      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
+      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
       const documentTable=reportDocumentRows(d.rows||[]);
 
       if(format==="xlsx"){
         if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet lalu coba lagi.");
         const aoa=[["REKAP PENJUALAN CAPSTIFY"],[reportTitle()],[\`Periode: \${range.from} s.d. \${range.to}\`],[\`Jumlah Pesanan: \${number(d.summary.orderCount)}\`,"","","","Omzet:",money(d.summary.revenue)],[],headers,...table];
         const ws=XLSX.utils.aoa_to_sheet(aoa);
-        ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19}];
-        ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:9}},{s:{r:1,c:0},e:{r:1,c:9}},{s:{r:2,c:0},e:{r:2,c:9}}];
-        ws["!freeze"]={xSplit:0,ySplit:6};ws["!autofilter"]={ref:\`A6:J\${6+table.length}\`};
+        ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:18},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19}];
+        ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:10}},{s:{r:1,c:0},e:{r:1,c:10}},{s:{r:2,c:0},e:{r:2,c:10}}];
+        ws["!freeze"]={xSplit:0,ySplit:6};ws["!autofilter"]={ref:\`A6:K\${6+table.length}\`};
         const setStyle=(addr,style)=>{if(ws[addr])ws[addr].s=style;};
         const titleStyle={font:{name:"Aptos",sz:18,bold:true,color:{rgb:"17365D"}},alignment:{vertical:"center"}};
         const subStyle={font:{name:"Aptos",sz:12,bold:true,color:{rgb:"334155"}}};
-        for(let c=0;c<10;c++){const col=XLSX.utils.encode_col(c);setStyle(\`\${col}1\`,titleStyle);setStyle(\`\${col}2\`,subStyle);setStyle(\`\${col}3\`,{font:{color:{rgb:"64748B"},italic:true}});setStyle(\`\${col}6\`,{font:{name:"Aptos",bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center",vertical:"center",wrapText:true},border:{bottom:{style:"medium",color:{rgb:"17365D"}}}});}
-        for(let r=6;r<6+table.length;r++){for(let c=0;c<10;c++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell){cell.s={font:{name:"Aptos",sz:10,color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2===0?"F1F5F9":"FFFFFF"}},alignment:{vertical:"center",horizontal:[0,7,8,9].includes(c)?"right":"left"},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}}}
+        for(let c=0;c<11;c++){const col=XLSX.utils.encode_col(c);setStyle(\`\${col}1\`,titleStyle);setStyle(\`\${col}2\`,subStyle);setStyle(\`\${col}3\`,{font:{color:{rgb:"64748B"},italic:true}});setStyle(\`\${col}6\`,{font:{name:"Aptos",bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center",vertical:"center",wrapText:true},border:{bottom:{style:"medium",color:{rgb:"17365D"}}}});}
+        for(let r=6;r<6+table.length;r++){for(let c=0;c<11;c++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell){cell.s={font:{name:"Aptos",sz:10,color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2===0?"F1F5F9":"FFFFFF"}},alignment:{vertical:"center",horizontal:[0,8,9,10].includes(c)?"right":"left"},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}}}
         ws["!rows"]=[{hpt:30},{hpt:22},{hpt:20},{hpt:20},{hpt:8},{hpt:26}];
 
         const wb=XLSX.utils.book_new();
@@ -2013,7 +2014,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         doc.autoTable({
           startY:40,
           head:[documentHeaders],
-          body:documentTable.map(r=>r.map((v,i)=>[0,5,6].includes(i)?String(number(v)):[7,8].includes(i)?money(v):String(v??"—"))),
+          body:documentTable.map(r=>r.map((v,i)=>[0,6,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),
           styles:{font:"helvetica",fontSize:6.2,cellPadding:1.0,halign:"center",valign:"middle",textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:4},
           headStyles:{fillColor:[109,40,217],textColor:[255,255,255],fontStyle:"bold",halign:"center",valign:"middle",cellPadding:1.1},
           alternateRowStyles:{fillColor:[249,247,255]},
@@ -2022,11 +2023,12 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
             1:{cellWidth:18,halign:"center"},
             2:{cellWidth:34,halign:"center"},
             3:{cellWidth:20,halign:"center"},
-            4:{cellWidth:52,halign:"center"},
-            5:{cellWidth:22,halign:"center"},
-            6:{cellWidth:22,halign:"center"},
-            7:{cellWidth:50,halign:"center"},
-            8:{cellWidth:51,halign:"center"}
+            4:{cellWidth:24,halign:"center"},
+            5:{cellWidth:44,halign:"center"},
+            6:{cellWidth:18,halign:"center"},
+            7:{cellWidth:18,halign:"center"},
+            8:{cellWidth:42,halign:"center"},
+            9:{cellWidth:42,halign:"center"}
           },
           margin:{left:10,right:10,bottom:14},
           didDrawPage:()=>{
