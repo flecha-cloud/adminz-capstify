@@ -1919,16 +1919,17 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function downloadBlob(blob, filename){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
-  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
-  function reportDocumentRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.product_name||"-",Number(x.stock_after||0)+Number(x.quantity||0),Number(x.stock_after||0),Number(x.unit_price||0),Number(x.subtotal||0)]);}
+  function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan"})[String(status||"new").toLowerCase()]||String(status||"—");}
+  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0),reportStatusLabel(x.order_status)]);}
+  function reportDocumentRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.product_name||"-",Number(x.stock_after||0)+Number(x.quantity||0),Number(x.stock_after||0),Number(x.unit_price||0),Number(x.subtotal||0),reportStatusLabel(x.order_status)]);}
 
   function buildReportVisual(range,data){
     const wrap=document.createElement("div");
     wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:18px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
     const rows=reportDocumentRows(data.rows||[]);
-    const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
+    const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total","Status"];
     const esc=v=>escapeHtml(String(v??"—"));
-    const colWidths=[4,9,13,8,12,18,7,7,11,11];
+    const colWidths=[4,9,12,8,11,17,7,7,10,10,5];
     wrap.innerHTML=\`<div style="width:100%;padding:16px;background:#fff;border:1px solid #e5e7eb;box-sizing:border-box">
       <div style="font-size:14px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
       <h1 style="font-size:22px;margin:7px 0;color:#111827">\${reportTitle()}</h1>
@@ -1953,23 +1954,23 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
       $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (pesanan yang sudah dikemas): \${money(d.summary.revenue)}\`;
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
-      const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal"];
+      const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal","Status"];
       const table=reportTableRows(d.rows||[]);
-      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total"];
+      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total","Status"];
       const documentTable=reportDocumentRows(d.rows||[]);
 
       if(format==="xlsx"){
         if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet lalu coba lagi.");
         const aoa=[["REKAP PENJUALAN CAPSTIFY"],[reportTitle()],[\`Periode: \${range.from} s.d. \${range.to}\`],[\`Jumlah Pesanan: \${number(d.summary.orderCount)}\`,"","","","Omzet:",money(d.summary.revenue)],[],headers,...table];
         const ws=XLSX.utils.aoa_to_sheet(aoa);
-        ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:18},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19}];
-        ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:10}},{s:{r:1,c:0},e:{r:1,c:10}},{s:{r:2,c:0},e:{r:2,c:10}}];
-        ws["!freeze"]={xSplit:0,ySplit:6};ws["!autofilter"]={ref:\`A6:K\${6+table.length}\`};
+        ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:18},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19},{wch:20}];
+        ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:11}},{s:{r:1,c:0},e:{r:1,c:11}},{s:{r:2,c:0},e:{r:2,c:11}}];
+        ws["!freeze"]={xSplit:0,ySplit:6};ws["!autofilter"]={ref:\`A6:L\${6+table.length}\`};
         const setStyle=(addr,style)=>{if(ws[addr])ws[addr].s=style;};
         const titleStyle={font:{name:"Aptos",sz:18,bold:true,color:{rgb:"17365D"}},alignment:{vertical:"center"}};
         const subStyle={font:{name:"Aptos",sz:12,bold:true,color:{rgb:"334155"}}};
-        for(let c=0;c<11;c++){const col=XLSX.utils.encode_col(c);setStyle(\`\${col}1\`,titleStyle);setStyle(\`\${col}2\`,subStyle);setStyle(\`\${col}3\`,{font:{color:{rgb:"64748B"},italic:true}});setStyle(\`\${col}6\`,{font:{name:"Aptos",bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center",vertical:"center",wrapText:true},border:{bottom:{style:"medium",color:{rgb:"17365D"}}}});}
-        for(let r=6;r<6+table.length;r++){for(let c=0;c<11;c++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell){cell.s={font:{name:"Aptos",sz:10,color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2===0?"F1F5F9":"FFFFFF"}},alignment:{vertical:"center",horizontal:[0,8,9,10].includes(c)?"right":"left"},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}}}
+        for(let c=0;c<12;c++){const col=XLSX.utils.encode_col(c);setStyle(\`\${col}1\`,titleStyle);setStyle(\`\${col}2\`,subStyle);setStyle(\`\${col}3\`,{font:{color:{rgb:"64748B"},italic:true}});setStyle(\`\${col}6\`,{font:{name:"Aptos",bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center",vertical:"center",wrapText:true},border:{bottom:{style:"medium",color:{rgb:"17365D"}}}});}
+        for(let r=6;r<6+table.length;r++){for(let c=0;c<12;c++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell){cell.s={font:{name:"Aptos",sz:10,color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2===0?"F1F5F9":"FFFFFF"}},alignment:{vertical:"center",horizontal:[0,8,9,10].includes(c)?"right":"left"},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}}}
         ws["!rows"]=[{hpt:30},{hpt:22},{hpt:20},{hpt:20},{hpt:8},{hpt:26}];
 
         const wb=XLSX.utils.book_new();
@@ -2024,11 +2025,12 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
             2:{cellWidth:34,halign:"center"},
             3:{cellWidth:20,halign:"center"},
             4:{cellWidth:24,halign:"center"},
-            5:{cellWidth:44,halign:"center"},
+            5:{cellWidth:38,halign:"center"},
             6:{cellWidth:18,halign:"center"},
             7:{cellWidth:18,halign:"center"},
-            8:{cellWidth:42,halign:"center"},
-            9:{cellWidth:42,halign:"center"}
+            8:{cellWidth:39,halign:"center"},
+            9:{cellWidth:39,halign:"center"},
+            10:{cellWidth:17,halign:"center"}
           },
           margin:{left:10,right:10,bottom:14},
           didDrawPage:()=>{
