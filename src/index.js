@@ -246,7 +246,13 @@ async function api(request, env, path) {
   const method = request.method;
 
   if (method === "GET" && path === "/api/health") {
-    return json({ success: true, app: "Capstify-Admin Z", database: "connected" });
+    try {
+      await env.DB.prepare("SELECT 1 AS ok").first();
+      return json({ success: true, app: "Capstify-Admin Z", database: "connected" });
+    } catch (error) {
+      console.error("D1 health check failed:", error);
+      return json({ success: false, app: "Capstify-Admin Z", database: "disconnected" }, 503);
+    }
   }
 
   if (method === "GET" && path === "/api/setup-status") {
@@ -941,13 +947,21 @@ async function api(request, env, path) {
     }
     if (!Number.isSafeInteger(total) || total > 1000000000000) return json({ success: false, message: "Total pesanan tidak valid." }, 400);
     try {
-      const created = await env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, total_amount, payment_status, order_status) VALUES (?, ?, '', ?, ?, 'new')`)
-        .bind(orderNumber, platform, total, payment).run();
-      const orderId = Number(created.meta?.last_row_id || 0);
-      const statements = [env.DB.prepare(`INSERT INTO shipments (order_id, tracking_number, shipping_status) VALUES (?, ?, 'pending')`).bind(orderId, trackingNumber || null), ...normalized.map(x => env.DB.prepare(`INSERT INTO order_items (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(orderId, x.product.id, x.product.sku, x.product.name, x.product.variant || "", x.qty, x.price, x.subtotal))];
-      statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description) VALUES (?, 'create', 'order', ?, ?)`)
-        .bind(user.id, orderId, `Mencatat pesanan ${orderNumber} dari ${platform}`));
+      // D1 batch is transactional: the order and all dependent rows are committed together.
+      // order_number is UNIQUE, so each SELECT resolves only the order created above.
+      const statements = [
+        env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, total_amount, payment_status, order_status) VALUES (?, ?, '', ?, ?, 'new')`)
+          .bind(orderNumber, platform, total, payment),
+        env.DB.prepare(`INSERT INTO shipments (order_id, tracking_number, shipping_status)
+          SELECT id, ?, 'pending' FROM orders WHERE order_number = ?`)
+          .bind(trackingNumber || null, orderNumber),
+        ...normalized.map(x => env.DB.prepare(`INSERT INTO order_items (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
+          SELECT id, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE order_number = ?`)
+          .bind(x.product.id, x.product.sku, x.product.name, x.product.variant || "", x.qty, x.price, x.subtotal, orderNumber)),
+        env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+          SELECT ?, 'create', 'order', id, ? FROM orders WHERE order_number = ?`)
+          .bind(user.id, `Mencatat pesanan ${orderNumber} dari ${platform}`, orderNumber)
+      ];
       await env.DB.batch(statements);
       return json({ success: true, message: "Pesanan berhasil dicatat. Stok belum berubah sampai pesanan diproses." }, 201);
     } catch (e) {
