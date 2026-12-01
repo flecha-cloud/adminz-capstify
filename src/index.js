@@ -159,11 +159,11 @@ function cookie(request, name) {
 }
 
 function setCookie(token) {
-  return `capstify_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`;
+  return `capstify_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
 }
 
 function clearCookie() {
-  return "capstify_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
+  return "capstify_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
 }
 
 function validOrigin(request) {
@@ -1539,7 +1539,8 @@ th{color:var(--muted);font-weight:normal}td{color:#FFFFFF}
   async function apiFetch(path, options = {}) {
     const response = await fetch(path, {
       method: options.method || "GET",
-      credentials: "same-origin",
+      credentials: "include",
+      cache: "no-store",
       headers: options.body ? { "Content-Type": "application/json" } : {},
       body: options.body ? JSON.stringify(options.body) : undefined
     });
@@ -1602,9 +1603,11 @@ th{color:var(--muted);font-weight:normal}td{color:#FFFFFF}
         method: "POST",
         body: { username: $("loginUsername").value, password: $("loginPassword").value }
       });
+      // Verify that the browser accepted and returned the session cookie before opening the dashboard.
+      const verified = await apiFetch("/api/me");
       $("loginPassword").value = "";
       setAuthMessage("");
-      enterApp(result.user);
+      enterApp(verified.user || result.user);
     } catch (error) {
       setAuthMessage(error.message);
     } finally {
