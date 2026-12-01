@@ -220,22 +220,13 @@ async function dashboardStats(env) {
 }
 
 function validProduct(body) {
-  const sku = typeof body.sku === "string" ? body.sku.trim().toUpperCase() : "";
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  const variant = typeof body.variant === "string" ? body.variant.trim() : "";
-  const price = Number(body.price);
-  const stock = Number(body.stock);
-
-  if (!sku || sku.length > 60) return { error: "Kode wajib diisi (maksimal 60 karakter)." };
+  const stock = Number(body.stock ?? 0);
   if (!name || name.length > 150) return { error: "Nama produk wajib diisi (maksimal 150 karakter)." };
-  if (variant.length > 100) return { error: "Varian terlalu panjang." };
-  if (!Number.isSafeInteger(price) || price < 0 || price > 1000000000000) {
-    return { error: "Harga produk harus berupa bilangan bulat Rupiah yang valid." };
-  }
   if (!Number.isSafeInteger(stock) || stock < 0 || stock > 1000000000) {
     return { error: "Stok harus berupa bilangan bulat minimal 0." };
   }
-  return { sku, name, variant, price, stock };
+  return { name, stock };
 }
 
 async function readBody(request) {
@@ -480,7 +471,7 @@ async function api(request, env, path) {
 
   if (method === "GET" && path === "/api/products") {
     const result = await env.DB.prepare(`
-      SELECT id, sku, name, variant, price, stock, created_at
+      SELECT id, name, stock, created_at
       FROM products ORDER BY id DESC
     `).all();
     return json({ success: true, products: result.results || [] });
@@ -492,18 +483,23 @@ async function api(request, env, path) {
     const p = validProduct(b);
     if (p.error) return json({ success: false, message: p.error }, 400);
 
+    const duplicate = await env.DB.prepare(
+      "SELECT id FROM products WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1"
+    ).bind(p.name).first();
+    if (duplicate) return json({ success: false, message: "Nama produk sudah ada di katalog. Gunakan produk yang tersedia agar tidak tercatat dua kali." }, 409);
+
     try {
       const result = await env.DB.prepare(`
         INSERT INTO products (sku, name, variant, price, stock)
-        VALUES (?, ?, ?, ?, ?)
-      `).bind(p.sku, p.name, p.variant, p.price, p.stock).run();
+        VALUES (?, ?, '', 0, ?)
+      `).bind(`AUTO-${Date.now()}-${randomHex(3)}`, p.name, p.stock).run();
 
       const id = Number(result.meta?.last_row_id || 0);
       const statements = [
         env.DB.prepare(`
           INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
           VALUES (?, 'create', 'product', ?, ?)
-        `).bind(user.id, id || null, `Menambahkan produk ${p.sku}`)
+        `).bind(user.id, id || null, `Menambahkan produk ${p.name}`)
       ];
             if (p.stock > 0 && id) {
         statements.push(
@@ -518,7 +514,7 @@ async function api(request, env, path) {
       return json({ success: true, message: "Produk berhasil ditambahkan." }, 201);
     } catch (e) {
       if (String(e).toLowerCase().includes("unique")) {
-        return json({ success: false, message: "Kode sudah digunakan produk lain." }, 409);
+        return json({ success: false, message: "Produk gagal ditambahkan karena terjadi duplikasi data. Coba lagi." }, 409);
       }
       console.error(e);
       return json({ success: false, message: "Gagal menyimpan produk." }, 500);
@@ -545,15 +541,12 @@ async function api(request, env, path) {
 
       try {
         const statements = [
-          env.DB.prepare(`
-            UPDATE products SET sku = ?, name = ?, variant = ?, price = ?
-            WHERE id = ?
-          `).bind(p.sku, p.name, p.variant, p.price, id)
+          env.DB.prepare("UPDATE products SET name = ? WHERE id = ?").bind(p.name, id)
         ];
         statements.push(env.DB.prepare(`
           INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
           VALUES (?, 'update', 'product', ?, ?)
-        `).bind(user.id, id, `Memperbarui produk ${p.sku}`));
+        `).bind(user.id, id, `Memperbarui produk ${p.name}`));
         await env.DB.batch(statements);
         return json({ success: true, message: "Produk berhasil diperbarui." });
       } catch (e) {
@@ -566,7 +559,7 @@ async function api(request, env, path) {
     }
 
     if (method === "DELETE") {
-      const product = await env.DB.prepare("SELECT id, sku FROM products WHERE id = ?")
+      const product = await env.DB.prepare("SELECT id, name FROM products WHERE id = ?")
         .bind(id).first();
       if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
       const used = await env.DB.prepare(`
@@ -584,7 +577,7 @@ async function api(request, env, path) {
         env.DB.prepare(`
           INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
           VALUES (?, 'delete', 'product', ?, ?)
-        `).bind(user.id, id, `Menghapus produk ${product.sku}`),
+        `).bind(user.id, id, `Menghapus produk ${product.name}`),
         env.DB.prepare("DELETE FROM products WHERE id = ?").bind(id)
       ]);
       return json({ success: true, message: "Produk berhasil dihapus." });
@@ -598,7 +591,7 @@ async function api(request, env, path) {
     const notes = typeof b.notes === "string" ? b.notes.trim().slice(0, 250) : "";
     if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(target) || target < 0 || target > 1000000000)
       return json({ success: false, message: "Produk atau jumlah stok tidak valid." }, 400);
-    const product = await env.DB.prepare("SELECT id, sku, stock FROM products WHERE id = ?").bind(id).first();
+    const product = await env.DB.prepare("SELECT id, name, stock FROM products WHERE id = ?").bind(id).first();
     if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
     const oldStock = Number(product.stock), delta = target - oldStock;
     if (delta === 0) return json({ success: true, message: "Stok sudah sesuai. Tidak ada perubahan." });
@@ -609,11 +602,11 @@ async function api(request, env, path) {
         .bind(id, delta > 0 ? "in" : "out", Math.abs(delta), notes || `Stok fisik disesuaikan dari ${oldStock} menjadi ${target}`),
       env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
         SELECT ?, 'stock_set', 'product', ?, ? WHERE changes() = 1`)
-        .bind(user.id, id, `Atur stok ${product.sku}: ${oldStock} menjadi ${target}`)
+        .bind(user.id, id, `Atur stok ${product.name}: ${oldStock} menjadi ${target}`)
     ]);
     if (Number(results?.[0]?.meta?.changes || 0) !== 1)
       return json({ success: false, message: "Stok berubah karena transaksi lain. Muat ulang stok lalu coba atur kembali." }, 409);
-    return json({ success: true, message: `Stok ${product.sku} berhasil diatur menjadi ${target}.` });
+    return json({ success: true, message: `Stok ${product.name} berhasil diatur menjadi ${target}.` });
   }
 
   // APK: ambil pesanan website secara bertahap agar riwayat tidak terpotong.
@@ -638,9 +631,11 @@ async function api(request, env, path) {
              COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
              COALESCE(sh.courier, '') AS courier,
              COALESCE(sh.tracking_number, '') AS tracking_number,
+             COALESCE(sh.notes, '') AS shipping_notes,
              COALESCE(GROUP_CONCAT(oi.product_name || CASE WHEN COALESCE(oi.variant,'') = '' THEN '' ELSE ' - ' || oi.variant END, ', '), '') AS product,
              COALESCE(SUM(oi.quantity), 0) AS quantity,
-             COUNT(oi.id) AS item_count
+             COUNT(oi.id) AS item_count,
+             COALESCE(json_group_array(json_object('productId', oi.product_id, 'productName', oi.product_name, 'quantity', oi.quantity, 'totalPrice', oi.subtotal)), '[]') AS items_json
       FROM orders o
       LEFT JOIN shipments sh ON sh.order_id = o.id
       LEFT JOIN order_items oi ON oi.order_id = o.id
@@ -662,7 +657,7 @@ async function api(request, env, path) {
     return json({ success: true, orders, hasMore, nextCursor });
   }
 
-  // APK: buat pesanan berstatus processing; stok baru dipotong saat status berubah menjadi packed.
+  // APK: catat pesanan multi-produk. Detail pengiriman diisi terpisah saat pesanan dikemas.
   if (method === "POST" && path === "/api/apk/orders") {
     await ensureOrderDateSchema(env);
     const b = await readBody(request);
@@ -670,310 +665,129 @@ async function api(request, env, path) {
 
     const orderNumber = String(b.orderNumber || "").trim().slice(0, 80);
     const platformInput = String(b.platform || "").trim();
-    const platform = ({
-      "Web": "Website", "Website": "Website",
-      "TikTok": "TikTok Shop", "TikTok Shop": "TikTok Shop",
-      "Shopee": "Shopee"
-    })[platformInput];
-    const productId = Number(b.productId);
-    const quantity = Number(b.quantity);
-    const customerName = String(b.customerName || "").trim().slice(0, 150);
-    const customerPhone = String(b.customerPhone || "").trim().slice(0, 40);
-    const shippingAddress = String(b.address || "").trim().slice(0, 1000);
-    const courier = String(b.courier || "").trim().slice(0, 100);
-    const trackingNumber = String(b.trackingNumber || "").trim().slice(0, 100);
+    const platform = ({ "Web": "Website", "Website": "Website", "TikTok": "TikTok Shop", "TikTok Shop": "TikTok Shop", "Shopee": "Shopee" })[platformInput];
     const orderDate = normalizeOrderDate(b.orderDate);
-    const payment = b.paymentStatus === "paid" ? "paid" : "unpaid";
     const paymentMethod = String(b.paymentMethod || "non_cod").toLowerCase();
-    if (!["cod", "non_cod"].includes(paymentMethod)) return json({ success: false, message: "Metode pembayaran harus COD atau Non-COD." }, 400);
-
-    if (!orderNumber || !platform ||
-        !Number.isSafeInteger(productId) || productId < 1 ||
-        !Number.isSafeInteger(quantity) || quantity < 1 ||
-        !customerName || !shippingAddress || !courier || !trackingNumber || !orderDate) {
-      return json({ success: false, message: "Lengkapi seluruh informasi pesanan, tanggal, penerima, kurir, dan nomor resi dengan benar." }, 400);
+    const payment = b.paymentStatus === "paid" ? "paid" : "unpaid";
+    const rawItems = Array.isArray(b.items) ? b.items : (b.productId ? [{ productId: b.productId, quantity: b.quantity, totalPrice: b.totalPrice }] : []);
+    if (!orderNumber || !platform || !orderDate || !["cod", "non_cod"].includes(paymentMethod) || !rawItems.length || rawItems.length > 30) {
+      return json({ success: false, message: "Nomor pesanan, platform, tanggal, pembayaran, dan minimal satu produk wajib diisi." }, 400);
     }
 
-    // Idempotensi: jika respons request sebelumnya terputus, jangan buat order atau potong stok lagi.
-    const existing = await env.DB.prepare(`
-      SELECT o.id, o.order_status, o.payment_method, o.customer_name, o.customer_phone,
-             o.shipping_address, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.platform,
-             oi.product_id, oi.quantity, sh.courier, sh.tracking_number
-      FROM orders o
-      LEFT JOIN order_items oi ON oi.order_id = o.id
-      LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.order_number = ? LIMIT 1
-    `).bind(orderNumber).first();
-    if (existing) {
-      if (Number(existing.product_id) === productId &&
-          Number(existing.quantity) === quantity &&
-          String(existing.customer_name || "") === customerName &&
-          String(existing.platform || "") === platform &&
-          String(existing.customer_phone || "") === customerPhone &&
-          String(existing.shipping_address || "") === shippingAddress &&
-          String(existing.order_date || "") === orderDate &&
-          String(existing.courier || "") === courier &&
-          String(existing.tracking_number || "") === trackingNumber &&
-          String(existing.payment_method || "non_cod").toLowerCase() === paymentMethod &&
-          ["processing", "packed", "shipped", "delivered"].includes(String(existing.order_status || "").toLowerCase())) {
-        return json({
-          success: true, orderId: Number(existing.id),
-          orderStatus: String(existing.order_status).toLowerCase(),
-          message: "Pesanan sudah tersinkron sebelumnya."
-        });
+    const normalized = [];
+    let total = 0;
+    for (const item of rawItems) {
+      const quantity = Number(item.quantity);
+      const lineTotal = Number(item.totalPrice ?? item.price);
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100000 || !Number.isSafeInteger(lineTotal) || lineTotal < 0 || lineTotal > 1000000000000) {
+        return json({ success: false, message: "Jumlah atau total harga produk tidak valid." }, 400);
       }
-      return json({ success: false, message: "Nomor pesanan sudah digunakan oleh pesanan lain." }, 409);
-    }
-
-    const product = await env.DB.prepare(
-      "SELECT id, sku, name, variant, price, stock FROM products WHERE id = ?"
-    ).bind(productId).first();
-    if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
-    if (Number(product.stock) < quantity) {
-      return json({ success: false, message: `Stok ${product.sku} tidak mencukupi. Tersedia: ${product.stock}.` }, 400);
-    }
-
-    const price = Number(product.price);
-    const total = price * quantity;
-    if (!Number.isSafeInteger(price) || price < 0 || !Number.isSafeInteger(total) || total > 1000000000000)
-      return json({ success: false, message: "Harga produk harus berupa bilangan bulat Rupiah. Periksa harga produk di website." }, 400);
-
-    try {
-      await env.DB.batch([
-        env.DB.prepare(`
-          INSERT INTO orders
-            (order_number, platform, customer_name, customer_phone,
-             shipping_address, total_amount, payment_status, payment_method, stock_deducted, order_status, order_date)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'processing', ?)
-        `).bind(orderNumber, platform, customerName, customerPhone, shippingAddress, total, payment, paymentMethod, orderDate),
-        env.DB.prepare(`
-          INSERT INTO order_items
-            (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
-          SELECT o.id, ?, ?, ?, ?, ?, ?, ? FROM orders o WHERE o.order_number = ?
-        `).bind(productId, product.sku, product.name, product.variant || "", quantity, price, total, orderNumber),
-        env.DB.prepare(`
-          INSERT INTO shipments (order_id, courier, tracking_number, shipping_status)
-          SELECT o.id, ?, ?, 'pending' FROM orders o WHERE o.order_number = ?
-        `).bind(courier, trackingNumber, orderNumber),
-        env.DB.prepare(`
-          INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
-          SELECT ?, 'create', 'order', o.id, ? FROM orders o WHERE o.order_number = ?
-        `).bind(user.id, `Pesanan ${orderNumber} dibuat melalui APK dan berstatus diproses; stok belum dipotong`, orderNumber)
-      ]);
-      const saved = await env.DB.prepare("SELECT id FROM orders WHERE order_number = ?").bind(orderNumber).first();
-      if (!saved) {
-        return json({ success: false, message: "Stok berubah saat pesanan diproses. Pesanan tidak disimpan; muat ulang stok lalu coba lagi." }, 409);
-      }
-      return json({
-        success: true, orderId: Number(saved.id),
-        orderStatus: "processing",
-        message: "Pesanan berhasil dicatat sebagai Diproses. Stok belum berkurang."
-      }, 201);
-    } catch (e) {
-      if (String(e).toLowerCase().includes("unique")) {
-        const retry = await env.DB.prepare(`
-          SELECT o.id, o.order_status, o.payment_method, o.customer_name, o.customer_phone,
-                 o.shipping_address, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.platform,
-                 oi.product_id, oi.quantity, sh.courier, sh.tracking_number
-          FROM orders o
-          LEFT JOIN order_items oi ON oi.order_id = o.id
-          LEFT JOIN shipments sh ON sh.order_id = o.id
-          WHERE o.order_number = ? LIMIT 1
-        `).bind(orderNumber).first();
-        if (retry && Number(retry.product_id) === productId &&
-            Number(retry.quantity) === quantity &&
-            String(retry.customer_name || "") === customerName &&
-            String(retry.platform || "") === platform &&
-            String(retry.customer_phone || "") === customerPhone &&
-            String(retry.shipping_address || "") === shippingAddress &&
-            String(retry.order_date || "") === orderDate &&
-            String(retry.courier || "") === courier &&
-            String(retry.tracking_number || "") === trackingNumber &&
-            String(retry.payment_method || "non_cod").toLowerCase() === paymentMethod &&
-            ["processing", "packed", "shipped", "delivered"].includes(String(retry.order_status || "").toLowerCase())) {
-          return json({ success: true, orderId: Number(retry.id), orderStatus: String(retry.order_status).toLowerCase(), message: "Pesanan sudah tersinkron sebelumnya." });
+      let product = null;
+      const productId = Number(item.productId || 0);
+      if (Number.isSafeInteger(productId) && productId > 0) {
+        product = await env.DB.prepare("SELECT id, sku, name, variant, stock FROM products WHERE id = ?").bind(productId).first();
+      } else {
+        const productName = String(item.productName || item.name || "").trim().slice(0, 150);
+        if (!productName) return json({ success: false, message: "Nama produk wajib diisi." }, 400);
+        product = await env.DB.prepare("SELECT id, sku, name, variant, stock FROM products WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1").bind(productName).first();
+        if (!product) {
+          const sku = `AUTO-${Date.now()}-${randomHex(3)}`;
+          const created = await env.DB.prepare("INSERT INTO products (sku, name, variant, price, stock) VALUES (?, ?, '', 0, 0)").bind(sku, productName).run();
+          product = { id: Number(created.meta?.last_row_id || 0), sku, name: productName, variant: "", stock: 0 };
         }
-        return json({ success: false, message: "Nomor pesanan sudah digunakan." }, 409);
       }
-      console.error(e);
-      return json({ success: false, message: "Gagal menyimpan pesanan ke website." }, 500);
-    }
-  }
-
-  // Kompatibilitas untuk APK versi lama yang masih memakai endpoint complete-order.
-  if (method === "POST" && path === "/api/apk/complete-order") {
-    const b = await readBody(request);
-    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
-
-    const orderNumber = String(b.orderNumber || "").trim().slice(0, 80);
-    const platformInput = String(b.platform || "").trim();
-    const platform = ({
-      "Web": "Website",
-      "Website": "Website",
-      "TikTok": "TikTok Shop",
-      "TikTok Shop": "TikTok Shop",
-      "Shopee": "Shopee"
-    })[platformInput];
-
-    const productId = Number(b.productId);
-    const quantity = Number(b.quantity);
-    const customerName = String(b.customerName || "").trim().slice(0, 150);
-    const customerPhone = String(b.customerPhone || "").trim().slice(0, 40);
-    const shippingAddress = String(b.address || "").trim().slice(0, 1000);
-    const courier = String(b.courier || "").trim().slice(0, 100);
-    const trackingNumber = String(b.trackingNumber || "").trim().slice(0, 100);
-    const payment = b.paymentStatus === "paid" ? "paid" : "unpaid";
-    const paymentMethod = String(b.paymentMethod || "non_cod").toLowerCase();
-
-    if (!["cod", "non_cod"].includes(paymentMethod)) return json({ success: false, message: "Metode pembayaran harus COD atau Non-COD." }, 400);
-    if (!orderNumber || !platform ||
-        !Number.isSafeInteger(productId) || productId < 1 ||
-        !Number.isSafeInteger(quantity) || quantity < 1 ||
-        !customerName || !shippingAddress || !courier || !trackingNumber) {
-      return json({
-        success: false,
-        message: "Lengkapi nomor pesanan, platform, produk, jumlah, penerima, alamat, kurir, dan nomor resi."
-      }, 400);
+      if (!product?.id) return json({ success: false, message: "Produk tidak ditemukan atau gagal dibuat." }, 404);
+      total += lineTotal;
+      if (!Number.isSafeInteger(total) || total > 1000000000000) return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+      normalized.push({ product, quantity, lineTotal });
     }
 
-    const product = await env.DB.prepare(
-      "SELECT id, sku, name, variant, price, stock FROM products WHERE id = ?"
-    ).bind(productId).first();
-
-    if (!product) {
-      return json({ success: false, message: "Produk tidak ditemukan." }, 404);
-    }
-
-    if (Number(product.stock) < quantity) {
-      return json({
-        success: false,
-        message: `Stok ${product.sku} tidak mencukupi. Stok tersedia: ${product.stock}.`
-      }, 400);
-    }
-
-    const price = Number(product.price);
-    const total = price * quantity;
-
-    if (!Number.isSafeInteger(price) || price < 0 || !Number.isSafeInteger(total) || total > 1000000000000) {
-      return json({ success: false, message: "Harga produk harus berupa bilangan bulat Rupiah." }, 400);
-    }
+    // Nomor pesanan unik juga menjadi kunci idempotensi jika jaringan terputus setelah tersimpan.
+    const existing = await env.DB.prepare("SELECT id, order_status FROM orders WHERE order_number = ? LIMIT 1").bind(orderNumber).first();
+    if (existing) return json({ success: false, message: "Nomor pesanan sudah pernah digunakan." }, 409);
 
     try {
-      await env.DB.batch([
-        env.DB.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?")
-          .bind(quantity, productId, quantity),
-        env.DB.prepare(`
-          INSERT INTO orders
-            (order_number, platform, customer_name, customer_phone,
-             shipping_address, total_amount, payment_status, payment_method, stock_deducted, order_status)
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, 1, 'shipped' WHERE changes() = 1
-        `).bind(orderNumber, platform, customerName, customerPhone, shippingAddress, total, payment, paymentMethod),
-        env.DB.prepare(`
-          INSERT INTO shipments (order_id, courier, tracking_number, shipping_status, shipped_at)
-          SELECT id, ?, ?, 'shipped', CURRENT_TIMESTAMP FROM orders WHERE order_number = ?
-        `).bind(courier, trackingNumber, orderNumber),
-        env.DB.prepare(`
-          INSERT INTO order_items
-            (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
-          SELECT id, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE order_number = ?
-        `).bind(productId, product.sku, product.name, product.variant || "", quantity, price, total, orderNumber),
-        env.DB.prepare(`
-          INSERT INTO stock_movements (product_id, movement_type, quantity, reference, notes)
-          SELECT ?, 'out', ?, ?, ? WHERE EXISTS (SELECT 1 FROM orders WHERE order_number = ?)
-        `).bind(productId, quantity, orderNumber, `Stok keluar melalui Capstify-Admin Z untuk pesanan ${orderNumber}`, orderNumber),
-        env.DB.prepare(`
-          INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
-          SELECT ?, 'create', 'order', id, ? FROM orders WHERE order_number = ?
-        `).bind(user.id, `Pesanan ${orderNumber} dibuat melalui APK dan diserahkan ke kurir`, orderNumber)
-      ]);
-      const saved = await env.DB.prepare("SELECT id FROM orders WHERE order_number = ?").bind(orderNumber).first();
-      if (!saved) return json({ success: false, message: "Stok berubah karena transaksi lain. Pesanan tidak dibuat; muat ulang stok lalu coba lagi." }, 409);
-      return json({ success: true, message: "Pesanan berhasil dikirim ke website.", orderNumber }, 201);
-
-    } catch (e) {
-      if (String(e).toLowerCase().includes("unique")) {
-        return json({
-          success: false,
-          message: "Nomor pesanan sudah pernah digunakan."
-        }, 409);
-      }
-
-      console.error(e);
-      return json({
-        success: false,
-        message: "Gagal menyimpan pesanan ke website."
-      }, 500);
-    }
-  }
-
-  if (method === "GET" && path === "/api/orders") {
-    await ensureOrderDateSchema(env);
-    const url = new URL(request.url);
-    const requestedPage = Number.parseInt(url.searchParams.get("page") || "1", 10);
-    const requestedLimit = Number.parseInt(url.searchParams.get("limit") || "25", 10);
-    const page = Number.isSafeInteger(requestedPage) ? Math.max(1, requestedPage) : 1;
-    const limit = Number.isSafeInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 25;
-    const offset = (page - 1) * limit;
-    const [result, count] = await Promise.all([
-      env.DB.prepare(`
-        SELECT o.id, o.order_number, o.platform, o.total_amount,
-               o.payment_status, o.payment_method, o.order_status,
-               COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
-               o.created_at, sh.tracking_number,
-               (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
-        FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id
-        WHERE o.deleted_at IS NULL ORDER BY o.id DESC LIMIT ? OFFSET ?
-      `).bind(limit, offset).all(),
-      env.DB.prepare("SELECT COUNT(*) AS total FROM orders WHERE deleted_at IS NULL").first()
-    ]);
-    const total = Number(count?.total || 0);
-    return json({ success: true, orders: result.results || [], page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
-  }
-
-  if (method === "POST" && path === "/api/orders") {
-    const b = await readBody(request);
-    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
-    const orderNumber = typeof b.orderNumber === "string" ? b.orderNumber.trim().slice(0, 80) : "";
-    const platform = typeof b.platform === "string" ? b.platform.trim() : "";
-    const trackingNumber = typeof b.trackingNumber === "string" ? b.trackingNumber.trim().slice(0, 100) : "";
-    const payment = typeof b.paymentStatus === "string" ? b.paymentStatus : "unpaid";
-    const paymentMethod = String(b.paymentMethod || "non_cod").toLowerCase();
-    const items = Array.isArray(b.items) ? b.items : [];
-    if (!orderNumber || !["Website", "TikTok Shop", "Shopee"].includes(platform) || !items.length || items.length > 30 || !["unpaid", "paid"].includes(payment) || !["cod", "non_cod"].includes(paymentMethod))
-      return json({ success: false, message: "Nomor pesanan, platform, pembayaran, dan minimal satu produk wajib diisi." }, 400);
-    let total = 0; const normalized = [];
-    for (const item of items) {
-      const productId = Number(item.productId), qty = Number(item.quantity);
-      if (!Number.isSafeInteger(productId) || productId < 1 || !Number.isSafeInteger(qty) || qty < 1 || qty > 100000) return json({ success: false, message: "Produk atau jumlah item tidak valid." }, 400);
-      const product = await env.DB.prepare("SELECT id, sku, name, variant, price FROM products WHERE id = ?").bind(productId).first();
-      if (!product) return json({ success: false, message: "Salah satu produk tidak ditemukan." }, 404);
-      const price = Number(product.price), subtotal = price * qty;
-      if (!Number.isSafeInteger(price) || price < 0) return json({ success: false, message: "Harga produk harus berupa bilangan bulat Rupiah. Periksa harga produk terlebih dahulu." }, 400);
-      total += subtotal;
-      normalized.push({ product, qty, price, subtotal });
-    }
-    if (!Number.isSafeInteger(total) || total > 1000000000000) return json({ success: false, message: "Total pesanan tidak valid." }, 400);
-    try {
-      // D1 batch is transactional: the order and all dependent rows are committed together.
-      // order_number is UNIQUE, so each SELECT resolves only the order created above.
       const statements = [
-        env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, total_amount, payment_status, payment_method, stock_deducted, order_status) VALUES (?, ?, '', ?, ?, ?, 0, 'new')`)
-          .bind(orderNumber, platform, total, payment, paymentMethod),
-        env.DB.prepare(`INSERT INTO shipments (order_id, tracking_number, shipping_status)
-          SELECT id, ?, 'pending' FROM orders WHERE order_number = ?`)
-          .bind(trackingNumber || null, orderNumber),
+        env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, customer_phone, shipping_address, total_amount, payment_status, payment_method, stock_deducted, order_status, order_date)
+          VALUES (?, ?, '', '', '', ?, ?, ?, 0, 'processing', ?)`)
+          .bind(orderNumber, platform, total, payment, paymentMethod, orderDate),
+        env.DB.prepare(`INSERT INTO shipments (order_id, courier, tracking_number, shipping_status)
+          SELECT id, '', '', 'pending' FROM orders WHERE order_number = ?`).bind(orderNumber),
         ...normalized.map(x => env.DB.prepare(`INSERT INTO order_items (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
           SELECT id, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE order_number = ?`)
-          .bind(x.product.id, x.product.sku, x.product.name, x.product.variant || "", x.qty, x.price, x.subtotal, orderNumber)),
+          .bind(x.product.id, x.product.sku || '', x.product.name, x.product.variant || '', x.quantity, x.lineTotal, x.lineTotal, orderNumber)),
         env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
           SELECT ?, 'create', 'order', id, ? FROM orders WHERE order_number = ?`)
           .bind(user.id, `Mencatat pesanan ${orderNumber} dari ${platform}`, orderNumber)
       ];
       await env.DB.batch(statements);
-      return json({ success: true, message: "Pesanan berhasil dicatat. Stok belum berubah sampai pesanan mulai dikemas." }, 201);
+      const saved = await env.DB.prepare("SELECT id FROM orders WHERE order_number = ?").bind(orderNumber).first();
+      if (!saved) return json({ success: false, message: "Pesanan gagal disimpan." }, 500);
+      return json({ success: true, orderId: Number(saved.id), orderStatus: "processing", message: "Pesanan berhasil dicatat. Lengkapi pengiriman saat mulai dikemas; stok belum berkurang." }, 201);
     } catch (e) {
       if (String(e).toLowerCase().includes("unique")) return json({ success: false, message: "Nomor pesanan sudah pernah digunakan." }, 409);
-      console.error(e); return json({ success: false, message: "Gagal menyimpan pesanan." }, 500);
+      console.error(e);
+      return json({ success: false, message: "Gagal menyimpan pesanan." }, 500);
+    }
+  }
+
+  if (method === "POST" && path === "/api/orders") {
+    const b = await readBody(request);
+    if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
+    const orderNumber = String(b.orderNumber || "").trim().slice(0, 80);
+    const platform = String(b.platform || "").trim();
+    const paymentStatus = String(b.paymentStatus || "unpaid").toLowerCase();
+    const paymentMethod = String(b.paymentMethod || "non_cod").toLowerCase();
+    const trackingNumber = String(b.trackingNumber || "").trim().slice(0, 100);
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (!orderNumber || !["Website", "TikTok Shop", "Shopee"].includes(platform) || !items.length || items.length > 30 || !["unpaid", "paid"].includes(paymentStatus) || !["cod", "non_cod"].includes(paymentMethod)) {
+      return json({ success: false, message: "Nomor pesanan, platform, metode pembayaran, dan minimal satu produk wajib diisi." }, 400);
+    }
+    const normalized = [];
+    let total = 0;
+    for (const item of items) {
+      const quantity = Number(item.quantity);
+      const lineTotal = Number(item.totalPrice ?? item.price);
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100000 || !Number.isSafeInteger(lineTotal) || lineTotal < 0 || lineTotal > 1000000000000)
+        return json({ success: false, message: "Jumlah atau total harga produk tidak valid." }, 400);
+      let product = null;
+      const productId = Number(item.productId || 0);
+      if (Number.isSafeInteger(productId) && productId > 0) {
+        product = await env.DB.prepare("SELECT id, sku, name, variant FROM products WHERE id = ?").bind(productId).first();
+      } else {
+        const productName = String(item.productName || item.name || "").trim().slice(0, 150);
+        if (!productName) return json({ success: false, message: "Nama produk wajib diisi." }, 400);
+        product = await env.DB.prepare("SELECT id, sku, name, variant FROM products WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1").bind(productName).first();
+        if (!product) {
+          const sku = `AUTO-${Date.now()}-${randomHex(3)}`;
+          const created = await env.DB.prepare("INSERT INTO products (sku, name, variant, price, stock) VALUES (?, ?, '', 0, 0)").bind(sku, productName).run();
+          product = { id: Number(created.meta?.last_row_id || 0), sku, name: productName, variant: "" };
+        }
+      }
+      if (!product?.id) return json({ success: false, message: "Produk tidak ditemukan atau gagal dibuat." }, 404);
+      total += lineTotal;
+      if (!Number.isSafeInteger(total) || total > 1000000000000) return json({ success: false, message: "Total pesanan tidak valid." }, 400);
+      normalized.push({ product, quantity, lineTotal });
+    }
+    try {
+      const statements = [
+        env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, total_amount, payment_status, payment_method, stock_deducted, order_status)
+          VALUES (?, ?, '', ?, ?, ?, 0, 'new')`).bind(orderNumber, platform, total, paymentStatus, paymentMethod),
+        env.DB.prepare(`INSERT INTO shipments (order_id, tracking_number, shipping_status)
+          SELECT id, ?, 'pending' FROM orders WHERE order_number = ?`).bind(trackingNumber || null, orderNumber),
+        ...normalized.map(x => env.DB.prepare(`INSERT INTO order_items (order_id, product_id, sku, product_name, variant, quantity, unit_price, subtotal)
+          SELECT id, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE order_number = ?`)
+          .bind(x.product.id, x.product.sku || '', x.product.name, x.product.variant || '', x.quantity, x.lineTotal, x.lineTotal, orderNumber)),
+        env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
+          SELECT ?, 'create', 'order', id, ? FROM orders WHERE order_number = ?`)
+          .bind(user.id, `Mencatat pesanan ${orderNumber} dari ${platform}`, orderNumber)
+      ];
+      await env.DB.batch(statements);
+      return json({ success: true, message: "Pesanan berhasil dicatat. Produk baru otomatis ditambahkan ke katalog; stok belum berubah sampai pesanan dikemas." }, 201);
+    } catch (error) {
+      if (String(error).toLowerCase().includes("unique")) return json({ success: false, message: "Nomor pesanan sudah pernah digunakan." }, 409);
+      console.error(error);
+      return json({ success: false, message: "Gagal menyimpan pesanan." }, 500);
     }
   }
 
@@ -993,6 +807,16 @@ async function api(request, env, path) {
     if (!(allowedNext[oldStatus] || []).includes(nextStatus))
       return json({ success: false, message: "Urutan status tidak valid. Ikuti tahap Diproses → Dikemas → Dikirim → Selesai." }, 409);
 
+    const shipping = b?.shipping && typeof b.shipping === "object" ? b.shipping : b;
+    const courier = String(shipping?.courier || "").trim().slice(0, 100);
+    const trackingNumber = String(shipping?.trackingNumber || "").trim().slice(0, 100);
+    const city = String(shipping?.city || "").trim().slice(0, 150);
+    const recipient = String(shipping?.recipient || "").trim().slice(0, 150);
+    const phone = String(shipping?.phone || "").trim().slice(0, 40);
+    const address = String(shipping?.address || "").trim().slice(0, 1000);
+    if (nextStatus === "packed" && (!courier || !trackingNumber || !city))
+      return json({ success: false, message: "Lengkapi kurir, nomor resi, dan kota tujuan sebelum pesanan dikemas." }, 400);
+
     const items = await env.DB.prepare("SELECT product_id, sku, quantity FROM order_items WHERE order_id = ?").bind(orderId).all();
     const stockMap = new Map();
     for (const item of (items.results || [])) {
@@ -1011,13 +835,14 @@ async function api(request, env, path) {
     const statements = [];
     if (deductNow) {
       statements.push(env.DB.prepare(`
-        UPDATE orders SET order_status = 'packed', stock_deducted = 1, updated_at = CURRENT_TIMESTAMP
+        UPDATE orders SET order_status = 'packed', stock_deducted = 1,
+          customer_name = ?, customer_phone = ?, shipping_address = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND LOWER(COALESCE(order_status,'new')) = ? AND COALESCE(stock_deducted,0) = 0
           AND NOT EXISTS (
             SELECT 1 FROM (SELECT product_id, SUM(quantity) AS required_qty FROM order_items WHERE order_id = ? GROUP BY product_id) required
             LEFT JOIN products p ON p.id = required.product_id WHERE p.id IS NULL OR p.stock < required.required_qty
           )
-      `).bind(orderId, oldStatus, orderId));
+      `).bind(recipient, phone, [address, city].filter(Boolean).join(", "), orderId, oldStatus, orderId));
       statements.push(env.DB.prepare(`
         UPDATE products SET stock = stock - (SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = ? AND oi.product_id = products.id)
         WHERE id IN (SELECT product_id FROM order_items WHERE order_id = ?) AND changes() = 1
@@ -1047,10 +872,13 @@ async function api(request, env, path) {
     const expectedPreviousChanges = (deductNow || restoreNow) ? stockRows.length : 1;
     statements.push(env.DB.prepare(`
       UPDATE shipments SET shipping_status = ?,
+        courier = CASE WHEN ? = 'packed' THEN ? ELSE courier END,
+        tracking_number = CASE WHEN ? = 'packed' THEN ? ELSE tracking_number END,
+        notes = CASE WHEN ? = 'packed' THEN ? ELSE notes END,
         shipped_at = CASE WHEN ? = 'shipped' THEN COALESCE(shipped_at, CURRENT_TIMESTAMP) ELSE shipped_at END,
         delivered_at = CASE WHEN ? IN ('delivered','completed') THEN COALESCE(delivered_at, CURRENT_TIMESTAMP) ELSE delivered_at END
       WHERE order_id = ? AND changes() = ?
-    `).bind(["delivered", "completed"].includes(nextStatus) ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, nextStatus, orderId, expectedPreviousChanges));
+    `).bind(["delivered", "completed"].includes(nextStatus) ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, courier, nextStatus, trackingNumber, nextStatus, JSON.stringify({ city, recipient, phone, address }), nextStatus, nextStatus, orderId, expectedPreviousChanges));
     statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
       SELECT ?, 'update_status', 'order', ?, ? WHERE changes() = 1`).bind(user.id, orderId, `Status pesanan ${order.order_number}: ${oldStatus} menjadi ${nextStatus}`));
     await env.DB.batch(statements);
@@ -1145,6 +973,50 @@ async function api(request, env, path) {
     return json({ success: true, jobId: id, message: "Permintaan pemulihan dibuat. Sebelum memulihkan, sistem akan membuat backup pengaman otomatis." }, 202);
   }
 
+  if (method === "POST" && path === "/api/reports/google-sheets") {
+    const b = await readBody(request);
+    const from = String(b?.from || "");
+    const to = String(b?.to || "");
+    const period = String(b?.period || "daily");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to || !["daily", "weekly", "monthly"].includes(period))
+      return json({ success: false, message: "Periode laporan tidak valid." }, 400);
+    if (!env.REPORT_SCRIPT_URL || !env.REPORT_SCRIPT_TOKEN)
+      return json({ success: false, message: "Integrasi Google Sheets belum dikonfigurasi di Cloudflare Worker." }, 503);
+
+    const result = await env.DB.prepare(`SELECT o.order_number, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.created_at, o.platform, o.total_amount, o.payment_method, o.order_status, sh.tracking_number, oi.id AS item_id, oi.product_id, oi.product_name, oi.quantity, oi.subtotal
+      FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id LEFT JOIN shipments sh ON sh.order_id = o.id
+      WHERE o.deleted_at IS NULL AND COALESCE(o.stock_deducted,0) = 1 AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
+        AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
+      ORDER BY o.order_date ASC, o.order_number ASC, oi.id ASC`).bind(from, to).all();
+    const rows = result.results || [];
+    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders
+      WHERE deleted_at IS NULL AND COALESCE(stock_deducted,0) = 1 AND LOWER(COALESCE(order_status,'')) != 'cancelled'
+        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?`).bind(from, to).first();
+
+    let response;
+    try {
+      response = await fetch(env.REPORT_SCRIPT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: env.REPORT_SCRIPT_TOKEN,
+          period, from, to,
+          summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0) },
+          rows
+        })
+      });
+    } catch (error) {
+      console.error("Google Sheets request failed:", error);
+      return json({ success: false, message: "Tidak dapat terhubung ke Google Apps Script." }, 502);
+    }
+    let data;
+    try { data = await response.json(); }
+    catch { return json({ success: false, message: "Google Apps Script mengirim respons yang tidak valid." }, 502); }
+    if (!response.ok || data.success !== true)
+      return json({ success: false, message: data.message || "Gagal menyimpan laporan ke Google Drive." }, 502);
+    return json({ success: true, message: "Laporan berhasil diperbarui di Google Drive.", spreadsheetUrl: data.spreadsheetUrl || "" });
+  }
+
   if (method === "GET" && path === "/api/reports") {
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
@@ -1200,7 +1072,7 @@ async function api(request, env, path) {
         !["in", "out"].includes(type)) {
       return json({ success: false, message: "Data penyesuaian stok tidak valid." }, 400);
     }
-    const product = await env.DB.prepare("SELECT id, sku FROM products WHERE id = ?")
+    const product = await env.DB.prepare("SELECT id, name FROM products WHERE id = ?")
       .bind(id).first();
     if (!product) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
     const delta = type === "in" ? qty : -qty;
@@ -1214,7 +1086,7 @@ async function api(request, env, path) {
       env.DB.prepare(`
         INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
         SELECT ?, 'stock_adjustment', 'product', ?, ? WHERE changes() = 1
-      `).bind(user.id, id, `Penyesuaian stok ${product.sku}: ${type === "in" ? "+" : "-"}${qty}`)
+      `).bind(user.id, id, `Penyesuaian stok ${product.name}: ${type === "in" ? "+" : "-"}${qty}`)
     ]);
     if (Number(results?.[0]?.meta?.changes || 0) !== 1)
       return json({ success: false, message: type === "out" ? "Stok tidak mencukupi atau berubah karena transaksi lain." : "Stok berubah karena transaksi lain. Coba lagi." }, 409);
@@ -1326,33 +1198,33 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
  <main class="main">
   <header class="header">
    <div><h1 id="pageTitle">Dashboard</h1><p id="pageSubtitle">Ringkasan aktivitas operasional</p></div>
-   <div class="user-area"><span id="userName" class="user-name"></span><button id="menuTrigger" class="menu-trigger" type="button" aria-label="Buka menu" aria-expanded="false">☰</button><div id="menuPopup" class="menu-popup hidden"><button class="nav active" data-page="dashboard">🏠 Dashboard</button><button class="nav" data-page="products">🧢 Produk & Kode</button><button class="nav" data-page="stock">📦 Atur Stok</button><button class="nav" data-page="orders">🧾 Pesanan</button><button class="nav" data-page="trash">🗑️ Tempat Sampah</button><button class="nav" data-page="reports">📊 Rekap Penjualan</button><button class="nav" data-page="backups">☁️ Backup Data</button><button id="logoutButton" class="logout" type="button" style="width:100%;margin-top:7px">Keluar</button></div></div>
+   <div class="user-area"><span id="userName" class="user-name"></span><button id="menuTrigger" class="menu-trigger" type="button" aria-label="Buka menu" aria-expanded="false">☰</button><div id="menuPopup" class="menu-popup hidden"><button class="nav active" data-page="dashboard">🏠 Dashboard</button><button class="nav" data-page="products">🧢 Produk</button><button class="nav" data-page="stock">📦 Atur Stok</button><button class="nav" data-page="orders">🧾 Pesanan</button><button class="nav" data-page="trash">🗑️ Tempat Sampah</button><button class="nav" data-page="reports">📊 Rekap Penjualan</button><button class="nav" data-page="backups">☁️ Backup Data</button><button id="logoutButton" class="logout" type="button" style="width:100%;margin-top:7px">Keluar</button></div></div>
   </header>
 
   <section id="dashboardPage">
    <div class="stats">
     <div class="stat"><div class="stat-icon">🧾</div><div class="stat-label">Pesanan Hari Ini</div><div id="ordersToday" class="stat-value">—</div><div class="stat-note">Data pesanan masuk hari ini</div></div>
-    <div class="stat"><div class="stat-icon">🧢</div><div class="stat-label">Total Produk</div><div id="totalProducts" class="stat-value">—</div><div class="stat-note">Jumlah kode produk terdaftar</div></div>
+    <div class="stat"><div class="stat-icon">🧢</div><div class="stat-label">Total Produk</div><div id="totalProducts" class="stat-value">—</div><div class="stat-note">Jumlah produk terdaftar</div></div>
     <div class="stat"><div class="stat-icon">📦</div><div class="stat-label">Total Stok</div><div id="totalStock" class="stat-value">—</div><div class="stat-note">Akumulasi stok produk</div></div>
     <div class="stat"><div class="stat-icon">🚚</div><div class="stat-label">Pesanan Diproses</div><div id="pendingShipments" class="stat-value">—</div><div class="stat-note">Belum selesai / dibatalkan</div></div>
    </div>
    <div class="revenue"><div class="revenue-label">Omzet Hari Ini</div><div id="revenueToday" class="revenue-value">Rp0</div></div>
    <div class="bottom-grid">
-    <div class="panel"><h3>Status Sistem</h3><p><span class="status">● Database terhubung</span><br><br>Data tersimpan di Cloudflare D1. Gunakan menu Produk & Kode untuk mengelola katalog dan stok.</p></div>
-    <div class="panel"><h3>Catatan Operasional</h3><p>Pastikan kode dan varian produk sudah benar sebelum mencatat pesanan. Perubahan stok akan masuk ke riwayat pergerakan stok.</p></div>
+    <div class="panel"><h3>Status Sistem</h3><p><span class="status">● Database terhubung</span><br><br>Data tersimpan di Cloudflare D1. Gunakan menu Produk untuk mengelola katalog dan stok.</p></div>
+    <div class="panel"><h3>Catatan Operasional</h3><p>Pastikan nama produk sudah benar sebelum mencatat pesanan. Perubahan stok akan masuk ke riwayat pergerakan stok.</p></div>
    </div>
     </section>
 
   <section id="productsPage" class="hidden">
-   <div class="section-head"><div><h2>Daftar Produk</h2><p class="muted">Kelola kode, varian, harga, dan stok fisik.</p></div><button id="addProductButton" class="primary" type="button">＋ Tambah Produk</button></div>
-   <div class="toolbar"><input id="productSearch" type="search" placeholder="Cari kode, nama, atau varian..."><button id="refreshProducts" class="secondary" type="button">↻ Muat ulang</button></div>
-   <div class="table-wrap"><table><thead><tr><th>Kode</th><th>Nama Produk</th><th>Varian</th><th>Harga</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="productsBody"><tr><td colspan="6" class="empty">Memuat produk...</td></tr></tbody></table></div>
+   <div class="section-head"><div><h2>Daftar Produk</h2><p class="muted">Kelola nama produk dan stok fisik.</p></div><button id="addProductButton" class="primary" type="button">＋ Tambah Produk</button></div>
+   <div class="toolbar"><input id="productSearch" type="search" placeholder="Cari nama produk..."><button id="refreshProducts" class="secondary" type="button">↻ Muat ulang</button></div>
+   <div class="table-wrap"><table><thead><tr><th>Nama Produk</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="productsBody"><tr><td colspan="3" class="empty">Memuat produk...</td></tr></tbody></table></div>
   </section>
 
   <section id="stockPage" class="hidden">
    <div class="section-head"><div><h2>Pergerakan Stok</h2><p class="muted">Riwayat stok masuk dan keluar.</p></div><div><button id="adjustStockButton" class="secondary" type="button">＋ Stok Masuk/Keluar</button> <button id="setStockButton" class="primary" type="button">⚙ Atur Stok Fisik</button></div></div>
    <div class="toolbar"><button id="refreshStock" class="secondary" type="button">↻ Muat ulang</button></div>
-    <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Kode</th><th>Produk</th><th>Jenis</th><th>Jumlah</th><th>Referensi</th><th>Catatan</th></tr></thead><tbody id="stockBody"><tr><td colspan="7" class="empty">Memuat riwayat...</td></tr></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Produk</th><th>Jenis</th><th>Jumlah</th><th>Referensi</th><th>Catatan</th></tr></thead><tbody id="stockBody"><tr><td colspan="6" class="empty">Memuat riwayat...</td></tr></tbody></table></div>
   </section>
 
   <section id="ordersPage" class="hidden">
@@ -1364,7 +1236,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   <section id="trashPage" class="hidden">
    <div class="section-head"><div><h2>Tempat Sampah Pesanan</h2><p class="muted">Pesanan yang dipindahkan ke sini tidak dihitung dalam rekap. Stok tidak berubah.</p></div><button id="refreshTrash" class="secondary" type="button">↻ Muat ulang</button></div>
-   <div class="table-wrap"><table><thead><tr><th>No. Pesanan</th><th>Tanggal</th><th>Platform</th><th>Total</th><th>Dihapus</th><th>Aksi</th></tr></thead><tbody id="trashBody"><tr><td colspan="6" class="empty">Memuat...</td></tr></tbody></table></div>
+   <div class="table-wrap"><table><thead><tr><th>No. Pesanan</th><th>Tanggal</th><th>Platform</th><th>Total</th><th>Dihapus</th><th>Aksi</th></tr></thead><tbody id="trashBody"><tr><td colspan="3" class="empty">Memuat...</td></tr></tbody></table></div>
   </section>
 
   <section id="backupsPage" class="hidden">
@@ -1377,8 +1249,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
    <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Unduh laporan berdasarkan periode.</p></div></div>
    <div class="panel">
     <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
-    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF (.pdf)</option><option value="jpg">Gambar (.jpg)</option></select></div></div>
-    <button id="downloadReport" class="primary" type="button" style="width:100%;margin-top:14px">⬇ Download Rekap</button>
+    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="pdf">PDF (.pdf)</option></select></div></div>
+    <div class="form-grid" style="margin-top:14px"><button id="saveReportDrive" class="secondary" type="button">☁ Simpan ke Google Drive</button><button id="downloadReport" class="primary" type="button">⬇ Download PDF</button></div>
     <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
    </div>
   </section>
@@ -1397,11 +1269,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   <h2 id="productModalTitle">Tambah Produk</h2>
   <form id="productForm">
    <div class="form-grid">
-    <div><label>Kode</label><input id="productSku" required maxlength="60" placeholder="Contoh: CAP-BLK-001"></div>
-    <div><label>Nama Produk</label><input id="productName" required maxlength="150" placeholder="Nama produk"></div>
-    <div><label>Varian</label><input id="productVariant" maxlength="100" placeholder="Warna / ukuran"></div>
-    <div><label>Harga (Rp)</label><input id="productPrice" type="number" min="0" step="1" required></div>
-    <div><label>Stok Fisik</label><input id="productStock" type="number" min="0" step="1" required></div>
+    <div style="grid-column:1/-1"><label>Nama Produk</label><input id="productName" required maxlength="150" placeholder="Nama produk"></div>
+    <div style="grid-column:1/-1"><label>Stok Fisik</label><input id="productStock" type="number" min="0" step="1" required></div>
    </div>
    <div id="productNotice" class="notice"></div>
    <div class="modal-actions"><button id="cancelProduct" class="secondary" type="button">Batal</button><button id="saveProduct" class="primary" type="submit">Simpan Produk</button></div>
@@ -1437,18 +1306,17 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 <div id="orderModal" class="modal-bg hidden"><div class="modal"><h2>Catat Pesanan</h2><form id="orderForm">
  <label>Nomor Pesanan</label><input id="orderNumber" required maxlength="80" placeholder="Nomor pesanan dari platform">
  <div class="form-grid"><div><label>Platform</label><select id="orderPlatform"><option>Website</option><option>TikTok Shop</option><option>Shopee</option></select></div><div><label>Metode Pembayaran</label><select id="orderPaymentMethod"><option value="non_cod">Non-COD</option><option value="cod">COD</option></select></div><div><label>Status Pembayaran</label><select id="orderPayment"><option value="unpaid">Belum dibayar</option><option value="paid">Sudah dibayar</option></select></div></div>
- <label>Nomor Resi (opsional)</label><input id="orderTrackingNumber" maxlength="100" placeholder="Isi jika resi sudah tersedia">
- <div id="orderItems"><div class="order-item"><label>Produk</label><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required></div></div>
+ <datalist id="orderProductOptions"></datalist>
+ <div id="orderItems"><div class="order-item"><label>Nama Produk</label><input class="order-product-name" list="orderProductOptions" required maxlength="150" placeholder="Pilih atau ketik nama produk"><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required><label>Total Harga Produk (Rp)</label><input class="order-total-price" type="number" min="0" step="1" required placeholder="Total untuk produk ini"></div></div>
  <button id="addOrderItem" class="secondary" type="button" style="margin-top:12px">＋ Tambah Produk</button>
- <p class="muted" style="margin-top:12px">Stok belum berkurang saat pesanan dicatat atau Diproses. Stok baru berkurang saat pesanan mulai Dikemas.</p>
+ <p class="muted" style="margin-top:12px">Harga diisi sebagai total untuk masing-masing produk. Produk yang diketik manual otomatis masuk ke katalog. Stok baru berkurang saat pesanan mulai Dikemas.</p>
  <div id="orderNotice" class="notice"></div><div class="modal-actions"><button id="cancelOrder" class="secondary" type="button">Batal</button><button id="saveOrder" class="primary" type="submit">Simpan Pesanan</button></div>
  </form></div></div>
+<div id="shippingModal" class="modal-bg hidden"><div class="modal"><h2>Informasi Pengiriman</h2><p class="muted">Lengkapi informasi berikut sebelum pesanan mulai dikemas.</p><form id="shippingForm"><label>Kurir / Logistik</label><input id="shippingCourier" required maxlength="100" placeholder="Contoh: J&T, JNE, SiCepat"><label>Nomor Resi</label><input id="shippingTracking" required maxlength="100"><label>Tujuan / Kota</label><input id="shippingCity" required maxlength="150"><label>Nama Penerima (opsional)</label><input id="shippingRecipient" maxlength="150"><label>Nomor HP (opsional)</label><input id="shippingPhone" maxlength="40"><label>Alamat Lengkap (opsional)</label><textarea id="shippingAddress" rows="3" maxlength="1000"></textarea><div id="shippingNotice" class="notice"></div><div class="modal-actions"><button id="cancelShipping" class="secondary" type="button">Batal</button><button id="saveShipping" class="primary" type="submit">Simpan & Mulai Dikemas</button></div></form></div></div>
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 <script>
 (() => {
   "use strict";
@@ -1614,7 +1482,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     });
     const titles = {
       dashboard: ["Dashboard", "Ringkasan aktivitas operasional"],
-      products: ["Produk & Kode", "Kelola katalog dan stok fisik"],
+      products: ["Produk", "Kelola katalog dan stok fisik"],
       stock: ["Pergerakan Stok", "Riwayat stok masuk dan keluar"],
       orders: ["Pesanan", "Catat dan proses pesanan dari semua platform"],
       trash: ["Tempat Sampah Pesanan", "Pulihkan atau hapus permanen pesanan"],
@@ -1640,35 +1508,30 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   document.addEventListener("click",e=>{if(!e.target.closest("#menuPopup")&&!e.target.closest("#menuTrigger"))closeMenuPopup();});
 
   async function loadProducts() {
-    $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">Memuat produk...</td></tr>';
+    $("productsBody").innerHTML = '<tr><td colspan="3" class="empty">Memuat produk...</td></tr>';
     try {
       const data = await apiFetch("/api/products");
       products = data.products || [];
       renderProducts();
     } catch (error) {
-      $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">' + escapeHtml(error.message) + '</td></tr>';
+      $("productsBody").innerHTML = '<tr><td colspan="3" class="empty">' + escapeHtml(error.message) + '</td></tr>';
     }
   }
 
   function renderProducts() {
     const query = $("productSearch").value.trim().toLowerCase();
-    const filtered = products.filter(p =>
-      [p.sku, p.name, p.variant].some(v => String(v || "").toLowerCase().includes(query))
-    );
+    const filtered = products.filter(p => String(p.name || "").toLowerCase().includes(query));
     if (!filtered.length) {
-      $("productsBody").innerHTML = '<tr><td colspan="6" class="empty">Belum ada produk yang cocok.</td></tr>';
+      $("productsBody").innerHTML = '<tr><td colspan="3" class="empty">Belum ada produk yang cocok.</td></tr>';
       return;
     }
     $("productsBody").innerHTML = filtered.map(p => \`
       <tr>
-        <td><strong>\${escapeHtml(p.sku)}</strong></td>
-        <td>\${escapeHtml(p.name)}</td>
-        <td>\${escapeHtml(p.variant || "-")}</td>
-        <td>\${money(p.price)}</td>
-        <td>\${number(p.stock)}</td>
+        <td>${escapeHtml(p.name)}</td>
+        <td>${number(p.stock)}</td>
         <td>
-          <button class="action" data-edit="\${Number(p.id)}" type="button">Edit</button>
-          <button class="action delete" data-delete="\${Number(p.id)}" type="button">Hapus</button>
+          <button class="action" data-edit="${Number(p.id)}" type="button">Edit</button>
+          <button class="action delete" data-delete="${Number(p.id)}" type="button">Hapus</button>
         </td>
       </tr>\`).join("");
     $("productsBody").querySelectorAll("[data-edit]").forEach(button => {
@@ -1689,10 +1552,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     $("productNotice").textContent = "";
     const product = id ? products.find(p => Number(p.id) === id) : null;
     $("productModalTitle").textContent = product ? "Edit Produk" : "Tambah Produk";
-    $("productSku").value = product?.sku || "";
     $("productName").value = product?.name || "";
-    $("productVariant").value = product?.variant || "";
-    $("productPrice").value = product?.price ?? 0;
     $("productStock").value = product?.stock ?? 0;
     $("productStock").previousElementSibling.textContent = product ? "Stok (ubah melalui menu stok)" : "Stok awal";
     $("productStock").disabled = !!product;
@@ -1717,12 +1577,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     const button = $("saveProduct");
     button.disabled = true;
     $("productNotice").textContent = "";
-    const body = {
-      sku: $("productSku").value,
-      name: $("productName").value,
-      variant: $("productVariant").value,
-      price: Number($("productPrice").value)
-    };
+    const body = { name: $("productName").value };
     if (!editingId) body.stock = Number($("productStock").value);
     try {
       const path = editingId ? "/api/products/" + editingId : "/api/products";
@@ -1754,12 +1609,12 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   }
 
   async function loadStockMovements() {
-    $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Memuat riwayat...</td></tr>';
+    $("stockBody").innerHTML = '<tr><td colspan="6" class="empty">Memuat riwayat...</td></tr>';
     try {
       const data = await apiFetch("/api/stock-movements");
       const rows = data.movements || [];
       if (!rows.length) {
-        $("stockBody").innerHTML = '<tr><td colspan="7" class="empty">Belum ada pergerakan stok.</td></tr>';
+        $("stockBody").innerHTML = '<tr><td colspan="6" class="empty">Belum ada pergerakan stok.</td></tr>';
         return;
       }
       $("stockBody").innerHTML = rows.map(row => {
@@ -1767,7 +1622,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         const date = row.created_at ? new Date(row.created_at).toLocaleString("id-ID") : "-";
         return \`<tr>
           <td>\${escapeHtml(date)}</td>
-          <td><strong>\${escapeHtml(row.sku || "-")}</strong></td>
           <td>\${escapeHtml(row.name || "-")} \${escapeHtml(row.variant || "")}</td>
           <td>\${incoming ? "Masuk" : "Keluar"}</td>
           <td>\${incoming ? "+" : "-"}\${number(row.quantity)}</td>
@@ -1790,7 +1644,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         return;
       }
       $("stockProduct").innerHTML = '<option value="">Pilih produk</option>' +
-        products.map(p => \`<option value="\${Number(p.id)}">\${escapeHtml(p.sku)} — \${escapeHtml(p.name)} (stok \${number(p.stock)})</option>\`).join("");
+        products.map(p => \`<option value="\${Number(p.id)}">\${escapeHtml(p.name)} (stok \${number(p.stock)})</option>\`).join("");
       $("stockForm").reset();
       $("stockNotice").textContent = "";
       $("stockModal").classList.remove("hidden");
@@ -1834,7 +1688,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
   async function populateProductSelect(select) {
     const data = await apiFetch("/api/products"); products = data.products || [];
-    select.innerHTML = '<option value="">Pilih produk</option>' + products.map(p => \`<option value="\${Number(p.id)}">\${escapeHtml(p.sku)} — \${escapeHtml(p.name)} (stok \${number(p.stock)})</option>\`).join("");
+    select.innerHTML = '<option value="">Pilih produk</option>' + products.map(p => \`<option value="\${Number(p.id)}">\${escapeHtml(p.name)} (stok \${number(p.stock)})</option>\`).join("");
   }
 
   $("setStockButton").addEventListener("click", async () => {
@@ -1877,7 +1731,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       if(!rows.length){$("ordersBody").innerHTML='<tr><td colspan="8" class="empty">Belum ada pesanan. Tekan Catat Pesanan untuk mulai.</td></tr>';return;}
       $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dikirim",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan"}[status]||status; const method=String(o.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD"; const date=formatOrderDate(o.order_date,o.created_at); const actions=status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Mulai Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-pack="\${Number(o.id)}">Mulai Dikemas</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="packed"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:""; const badge=status==="cancelled"?"color:#ff7777":status==="delivered"||status==="completed"?"color:#86efac":status==="packed"||status==="shipped"?"color:#c4b5fd":"color:#fcd34d"; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td><strong>\${method}</strong></td><td>\${escapeHtml(o.tracking_number||"—")}</td><td>\${money(o.total_amount)}</td><td><strong style="\${badge}">\${label}</strong></td><td>\${actions}<button class="action delete" data-trash="\${Number(o.id)}">Hapus</button></td></tr>\`;}).join("");
       $("ordersBody").querySelectorAll("[data-process]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.process),"processing","Mulai proses pesanan ini? Stok belum berkurang.")));
-      $("ordersBody").querySelectorAll("[data-pack]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.pack),"packed","Mulai kemas pesanan ini? Stok akan dipotong sekarang.")));
+      $("ordersBody").querySelectorAll("[data-pack]").forEach(b=>b.addEventListener("click",()=>openShippingModal(Number(b.dataset.pack))));
       $("ordersBody").querySelectorAll("[data-ship]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.ship),"shipped","Tandai pesanan sudah dikirim?")));
       $("ordersBody").querySelectorAll("[data-done]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.done),"delivered","Tandai pesanan sudah selesai?")));
       $("ordersBody").querySelectorAll("[data-cancel]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.cancel),"cancelled","Batalkan pesanan? Jika stok sudah dipotong saat Dikemas, stok akan dikembalikan.")));
@@ -1886,9 +1740,20 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   }
   $("ordersPrev").addEventListener("click",()=>{if(ordersPage>1)loadOrders(ordersPage-1);});
   $("ordersNext").addEventListener("click",()=>{if(ordersPage<ordersTotalPages)loadOrders(ordersPage+1);});
+  let shippingOrderId=null;
+  function openShippingModal(id){shippingOrderId=id;$("shippingForm").reset();$("shippingNotice").textContent="";$("shippingModal").classList.remove("hidden");}
+  function closeShippingModal(){$("shippingModal").classList.add("hidden");shippingOrderId=null;}
+  $("cancelShipping").addEventListener("click",closeShippingModal);
+  $("shippingModal").addEventListener("click",e=>{if(e.target===$("shippingModal"))closeShippingModal();});
+  $("shippingForm").addEventListener("submit",async e=>{
+    e.preventDefault();if(!shippingOrderId)return;const btn=$("saveShipping");btn.disabled=true;$("shippingNotice").textContent="";
+    const shipping={courier:$("shippingCourier").value,trackingNumber:$("shippingTracking").value,city:$("shippingCity").value,recipient:$("shippingRecipient").value,phone:$("shippingPhone").value,address:$("shippingAddress").value};
+    try{const r=await apiFetch("/api/orders/"+shippingOrderId+"/status",{method:"POST",body:{status:"packed",shipping}});closeShippingModal();showToast(r.message);await loadOrders(ordersPage);await loadDashboard();await loadProducts();await loadStockMovements();}
+    catch(err){$("shippingNotice").textContent=err.message;}finally{btn.disabled=false;}
+  });
   async function changeOrderStatus(id,status,question){if(!confirm(question))return;try{const r=await apiFetch(\`/api/orders/\${id}/status\`,{method:"POST",body:{status}});showToast(r.message);await loadOrders(ordersPage);await loadDashboard();await loadProducts();await loadStockMovements();}catch(e){showToast(e.message);}}
   async function moveOrderToTrash(id){if(!confirm("Pindahkan pesanan ini ke Tempat Sampah? Stok tidak akan berubah."))return;try{const r=await apiFetch("/api/orders/"+id+"/trash",{method:"POST",body:{}});showToast(r.message);await loadOrders(1);await loadDashboard();}catch(e){showToast(e.message);}}
-  async function loadTrash(){const body=$("trashBody");body.innerHTML='<tr><td colspan="6" class="empty">Memuat...</td></tr>';try{const d=await apiFetch("/api/orders/trash");const rows=d.orders||[];if(!rows.length){body.innerHTML='<tr><td colspan="6" class="empty">Tempat Sampah kosong.</td></tr>';return;}body.innerHTML=rows.map(o=>'<tr><td><strong>'+escapeHtml(o.order_number)+'</strong></td><td>'+escapeHtml(formatOrderDate(o.order_date,o.created_at))+'</td><td>'+escapeHtml(o.platform||"-")+'</td><td>'+money(o.total_amount)+'</td><td>'+escapeHtml(o.deleted_at?new Date(o.deleted_at).toLocaleString("id-ID"):"-")+'</td><td><button class="action" data-restore-order="'+Number(o.id)+'">Pulihkan</button><button class="action delete" data-permanent-order="'+Number(o.id)+'">Hapus Permanen</button></td></tr>').join("");body.querySelectorAll("[data-restore-order]").forEach(b=>b.addEventListener("click",async()=>{if(!confirm("Pulihkan pesanan ini?"))return;try{const r=await apiFetch("/api/orders/"+Number(b.dataset.restoreOrder)+"/restore",{method:"POST",body:{}});showToast(r.message);loadTrash();loadDashboard();}catch(e){showToast(e.message);}}));body.querySelectorAll("[data-permanent-order]").forEach(b=>b.addEventListener("click",()=>openPermanentDelete(Number(b.dataset.permanentOrder))));}catch(e){body.innerHTML='<tr><td colspan="6" class="empty">'+escapeHtml(e.message)+'</td></tr>';}}
+  async function loadTrash(){const body=$("trashBody");body.innerHTML='<tr><td colspan="3" class="empty">Memuat...</td></tr>';try{const d=await apiFetch("/api/orders/trash");const rows=d.orders||[];if(!rows.length){body.innerHTML='<tr><td colspan="3" class="empty">Tempat Sampah kosong.</td></tr>';return;}body.innerHTML=rows.map(o=>'<tr><td><strong>'+escapeHtml(o.order_number)+'</strong></td><td>'+escapeHtml(formatOrderDate(o.order_date,o.created_at))+'</td><td>'+escapeHtml(o.platform||"-")+'</td><td>'+money(o.total_amount)+'</td><td>'+escapeHtml(o.deleted_at?new Date(o.deleted_at).toLocaleString("id-ID"):"-")+'</td><td><button class="action" data-restore-order="'+Number(o.id)+'">Pulihkan</button><button class="action delete" data-permanent-order="'+Number(o.id)+'">Hapus Permanen</button></td></tr>').join("");body.querySelectorAll("[data-restore-order]").forEach(b=>b.addEventListener("click",async()=>{if(!confirm("Pulihkan pesanan ini?"))return;try{const r=await apiFetch("/api/orders/"+Number(b.dataset.restoreOrder)+"/restore",{method:"POST",body:{}});showToast(r.message);loadTrash();loadDashboard();}catch(e){showToast(e.message);}}));body.querySelectorAll("[data-permanent-order]").forEach(b=>b.addEventListener("click",()=>openPermanentDelete(Number(b.dataset.permanentOrder))));}catch(e){body.innerHTML='<tr><td colspan="3" class="empty">'+escapeHtml(e.message)+'</td></tr>';}}
   let permanentOrderId=null;
   function openPermanentDelete(id){permanentOrderId=id;$("permanentPassword").value="";$("permanentPhrase").value="";$("permanentNotice").textContent="";$("permanentDeleteModal").classList.remove("hidden");}
   function closePermanentDelete(){$("permanentDeleteModal").classList.add("hidden");permanentOrderId=null;}
@@ -1906,11 +1771,29 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   $("confirmRestore").addEventListener("click",async()=>{if(!restoreFileId)return;if(!confirm("PERINGATAN: Data bisnis saat ini akan diganti. Lanjutkan hanya jika kamu yakin."))return;const btn=$("confirmRestore");btn.disabled=true;try{const r=await apiFetch("/api/backups/restore",{method:"POST",body:{fileId:restoreFileId,password:$("restorePassword").value,confirmation:$("restorePhrase").value}});closeRestoreBackup();$("backupNotice").textContent=r.message;showToast("Permintaan pemulihan dikirim.");loadBackups();}catch(e){$("restoreNotice").textContent=e.message;}finally{btn.disabled=false;}});
 
   $("refreshOrders").addEventListener("click",()=>loadOrders(ordersPage));
-  $("addOrderButton").addEventListener("click",async()=>{try{const wrap=$("orderItems");wrap.innerHTML='<div class="order-item"><label>Produk</label><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required></div>';await populateProductSelect(wrap.querySelector("select"));$("orderForm").reset();await populateProductSelect(wrap.querySelector("select"));$("orderNotice").textContent="";$("orderModal").classList.remove("hidden");}catch(e){showToast(e.message);}});
-  $("addOrderItem").addEventListener("click",async()=>{const div=document.createElement("div");div.className="order-item";div.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><label>Produk tambahan</label><button type="button" class="action delete remove-item">Hapus</button></div><select class="order-product" required></select><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required>';$("orderItems").appendChild(div);div.querySelector(".remove-item").addEventListener("click",()=>div.remove());try{await populateProductSelect(div.querySelector("select"));}catch(e){showToast(e.message);}});
+  function refreshOrderProductOptions(){
+    $("orderProductOptions").innerHTML=products.map(p=>'<option value="'+escapeHtml(p.name)+'"></option>').join("");
+  }
+  function addOrderItemRow(removable=false){
+    const div=document.createElement("div");div.className="order-item";
+    div.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><label>Produk'+(removable?' tambahan':'')+'</label>'+(removable?'<button type="button" class="action delete remove-item">Hapus</button>':'')+'</div><label>Nama Produk</label><input class="order-product-name" list="orderProductOptions" required maxlength="150" placeholder="Pilih atau ketik nama produk"><label>Jumlah</label><input class="order-quantity" type="number" min="1" step="1" value="1" required><label>Total Harga Produk (Rp)</label><input class="order-total-price" type="number" min="0" step="1" required placeholder="Total untuk produk ini">';
+    $("orderItems").appendChild(div);
+    div.querySelector(".remove-item")?.addEventListener("click",()=>div.remove());
+  }
+  $("addOrderButton").addEventListener("click",async()=>{try{const data=await apiFetch("/api/products");products=data.products||[];$("orderForm").reset();$("orderItems").innerHTML="";refreshOrderProductOptions();addOrderItemRow(false);$("orderNotice").textContent="";$("orderModal").classList.remove("hidden");}catch(e){showToast(e.message);}});
+  $("addOrderItem").addEventListener("click",()=>addOrderItemRow(true));
   function closeOrder(){$("orderModal").classList.add("hidden");}
   $("cancelOrder").addEventListener("click",closeOrder); $("orderModal").addEventListener("click",e=>{if(e.target===$("orderModal"))closeOrder();});
-  $("orderForm").addEventListener("submit",async e=>{e.preventDefault();const btn=$("saveOrder");btn.disabled=true;$("orderNotice").textContent="";const items=[...document.querySelectorAll("#orderItems .order-item")].map(x=>({productId:Number(x.querySelector(".order-product").value),quantity:Number(x.querySelector(".order-quantity").value)}));try{const r=await apiFetch("/api/orders",{method:"POST",body:{orderNumber:$("orderNumber").value,platform:$("orderPlatform").value,paymentMethod:$("orderPaymentMethod").value,paymentStatus:$("orderPayment").value,trackingNumber:$("orderTrackingNumber").value,items}});closeOrder();showToast(r.message);await loadOrders(1);await loadDashboard();}catch(err){$("orderNotice").textContent=err.message;}finally{btn.disabled=false;}});
+  $("orderForm").addEventListener("submit",async e=>{
+    e.preventDefault();const btn=$("saveOrder");btn.disabled=true;$("orderNotice").textContent="";
+    const items=[...document.querySelectorAll("#orderItems .order-item")].map(x=>{
+      const name=x.querySelector(".order-product-name").value.trim();
+      const product=products.find(p=>String(p.name||"").trim().toLowerCase()===name.toLowerCase());
+      return {productId:product?Number(product.id):0,productName:name,quantity:Number(x.querySelector(".order-quantity").value),totalPrice:Number(x.querySelector(".order-total-price").value)};
+    });
+    try{const r=await apiFetch("/api/orders",{method:"POST",body:{orderNumber:$("orderNumber").value,platform:$("orderPlatform").value,paymentMethod:$("orderPaymentMethod").value,paymentStatus:$("orderPayment").value,items}});closeOrder();showToast(r.message);await loadOrders(1);await loadDashboard();await loadProducts();}
+    catch(err){$("orderNotice").textContent=err.message;}finally{btn.disabled=false;}
+  });
 
   function dateOnly(d){return \`\${d.getFullYear()}-\${String(d.getMonth()+1).padStart(2,"0")}-\${String(d.getDate()).padStart(2,"0")}\`;}
   function reportDates(){const raw=$("reportDate").value||dateOnly(new Date());const d=new Date(raw+"T12:00:00");let from,to;const period=$("reportPeriod").value;if(period==="monthly"){from=new Date(d.getFullYear(),d.getMonth(),1);to=new Date(d.getFullYear(),d.getMonth()+1,0);}else if(period==="weekly"){const day=(d.getDay()+6)%7;from=new Date(d);from.setDate(d.getDate()-day);to=new Date(from);to.setDate(from.getDate()+6);}else{from=new Date(d);to=new Date(d);}return {from:dateOnly(from),to:dateOnly(to)};}
@@ -1920,8 +1803,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
   function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan"})[String(status||"new").toLowerCase()]||String(status||"—");}
-  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.sku||"-",x.product_name||"-",x.variant||"-",Number(x.quantity||0),Number(x.unit_price||0),Number(x.subtotal||0),reportStatusLabel(x.order_status)]);}
-  function reportDocumentRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.product_name||"-",Number(x.stock_after||0)+Number(x.quantity||0),Number(x.stock_after||0),Number(x.unit_price||0),Number(x.subtotal||0),reportStatusLabel(x.order_status)]);}
+  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.product_name||"-",Number(x.quantity||0),Number(x.subtotal||0),reportStatusLabel(x.order_status)]);}
+  function reportDocumentRows(rows){return reportTableRows(rows);}
 
   function buildReportVisual(range,data){
     const wrap=document.createElement("div");
@@ -1929,7 +1812,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     const rows=reportDocumentRows(data.rows||[]);
     const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total","Status"];
     const esc=v=>escapeHtml(String(v??"—"));
-    const colWidths=[4,9,12,8,11,17,7,7,10,10,5];
+    const colWidths=[5,11,15,10,12,22,7,12,6];
     wrap.innerHTML=\`<div style="width:100%;padding:16px;background:#fff;border:1px solid #e5e7eb;box-sizing:border-box">
       <div style="font-size:14px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
       <h1 style="font-size:22px;margin:7px 0;color:#111827">\${reportTitle()}</h1>
@@ -1941,12 +1824,33 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       <table style="display:table;width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;border-spacing:0;font-size:12px">
        <colgroup>\${colWidths.map(w=>\`<col style="width:\${w}%">\`).join("")}</colgroup>
        <thead><tr>\${headers.map(h=>\`<th style="box-sizing:border-box;padding:10px 5px;text-align:center;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;word-break:break-word;background:#6d28d9;border:1px solid #5b21b6;color:#ffffff;font-size:12px;line-height:1.25;font-weight:700">\${h}</th>\`).join("")}</tr></thead>
-       <tbody>\${rows.map((r,i)=>\`<tr>\${r.map((v,j)=>\`<td style="box-sizing:border-box;width:\${colWidths[j]}%;padding:9px 5px;text-align:center!important;text-align-last:center;vertical-align:middle;border:1px solid #e5e7eb;color:#374151;background:\${i%2===0?"#ffffff":"#f9f7ff"};white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:11px">\${esc([0,6,7].includes(j)?number(v):[8,9].includes(j)?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
+       <tbody>\${rows.map((r,i)=>\`<tr>\${r.map((v,j)=>\`<td style="box-sizing:border-box;width:\${colWidths[j]}%;padding:9px 5px;text-align:center!important;text-align-last:center;vertical-align:middle;border:1px solid #e5e7eb;color:#374151;background:\${i%2===0?"#ffffff":"#f9f7ff"};white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:11px">\${esc(j===0||j===6?number(v):j===7?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
       </table>
       <div style="font-size:11px;color:#9ca3af;margin-top:18px;text-align:center">Rekap Penjualan Capstify</div>
      </div>\`;
     document.body.appendChild(wrap);return wrap;
   }
+
+  $("saveReportDrive").addEventListener("click", async () => {
+    const range = reportDates();
+    const button = $("saveReportDrive");
+    button.disabled = true;
+    $("reportSummary").textContent = "Menyimpan laporan ke Google Drive...";
+    try {
+      const result = await apiFetch("/api/reports/google-sheets", {
+        method: "POST",
+        body: { from: range.from, to: range.to, period: $("reportPeriod").value }
+      });
+      $("reportSummary").textContent = result.message;
+      if (result.spreadsheetUrl) window.open(result.spreadsheetUrl, "_blank", "noopener");
+      showToast(result.message);
+    } catch (error) {
+      $("reportSummary").textContent = error.message;
+      showToast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   $("downloadReport").addEventListener("click",async()=>{
     const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
@@ -1954,58 +1858,12 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
       $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (pesanan yang sudah dikemas): \${money(d.summary.revenue)}\`;
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
-      const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Kode","Produk","Varian","Qty","Harga Satuan","Subtotal","Status"];
+      const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Qty","Total Harga","Status"];
       const table=reportTableRows(d.rows||[]);
-      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total","Status"];
+      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Qty","Total Harga","Status"];
       const documentTable=reportDocumentRows(d.rows||[]);
 
-      if(format==="xlsx"){
-        if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet lalu coba lagi.");
-        const aoa=[["REKAP PENJUALAN CAPSTIFY"],[reportTitle()],[\`Periode: \${range.from} s.d. \${range.to}\`],[\`Jumlah Pesanan: \${number(d.summary.orderCount)}\`,"","","","Omzet:",money(d.summary.revenue)],[],headers,...table];
-        const ws=XLSX.utils.aoa_to_sheet(aoa);
-        ws["!cols"]=[{wch:7},{wch:14},{wch:22},{wch:16},{wch:18},{wch:16},{wch:30},{wch:18},{wch:8},{wch:19},{wch:19},{wch:20}];
-        ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:11}},{s:{r:1,c:0},e:{r:1,c:11}},{s:{r:2,c:0},e:{r:2,c:11}}];
-        ws["!freeze"]={xSplit:0,ySplit:6};ws["!autofilter"]={ref:\`A6:L\${6+table.length}\`};
-        const setStyle=(addr,style)=>{if(ws[addr])ws[addr].s=style;};
-        const titleStyle={font:{name:"Aptos",sz:18,bold:true,color:{rgb:"17365D"}},alignment:{vertical:"center"}};
-        const subStyle={font:{name:"Aptos",sz:12,bold:true,color:{rgb:"334155"}}};
-        for(let c=0;c<12;c++){const col=XLSX.utils.encode_col(c);setStyle(\`\${col}1\`,titleStyle);setStyle(\`\${col}2\`,subStyle);setStyle(\`\${col}3\`,{font:{color:{rgb:"64748B"},italic:true}});setStyle(\`\${col}6\`,{font:{name:"Aptos",bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center",vertical:"center",wrapText:true},border:{bottom:{style:"medium",color:{rgb:"17365D"}}}});}
-        for(let r=6;r<6+table.length;r++){for(let c=0;c<12;c++){const cell=ws[XLSX.utils.encode_cell({r,c})];if(cell){cell.s={font:{name:"Aptos",sz:10,color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2===0?"F1F5F9":"FFFFFF"}},alignment:{vertical:"center",horizontal:[0,8,9,10].includes(c)?"right":"left"},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}}}
-        ws["!rows"]=[{hpt:30},{hpt:22},{hpt:20},{hpt:20},{hpt:8},{hpt:26}];
-
-        const wb=XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb,ws,"Data Penjualan");
-
-        const makeSummary=(keyFn,label,sortFn)=>{
-          const groups=new Map();
-          (d.rows||[]).forEach(row=>{
-            const key=keyFn(row)||"Tidak diketahui";
-            if(!groups.has(key))groups.set(key,{label:key,orders:new Set(),quantity:0,revenue:0,lines:0});
-            const item=groups.get(key);
-            item.orders.add(String(row.order_number||""));
-            item.quantity+=Number(row.quantity||0);
-            item.revenue+=Number(row.subtotal||0);
-            item.lines++;
-          });
-          const items=[...groups.values()];
-          if(sortFn)items.sort(sortFn);
-          return [[label,"Jumlah Pesanan","Total Qty","Total Omzet","Baris Produk"],...items.map(x=>[x.label,x.orders.size,x.quantity,x.revenue,x.lines])];
-        };
-        const addSummary=(name,rows)=>{
-          const sheet=XLSX.utils.aoa_to_sheet(rows);
-          sheet["!cols"]=[{wch:30},{wch:18},{wch:15},{wch:22},{wch:18}];
-          sheet["!freeze"]={xSplit:0,ySplit:1};
-          sheet["!autofilter"]={ref:\`A1:E\${Math.max(1,rows.length)}\`};
-          for(let c=0;c<5;c++){const cell=sheet[XLSX.utils.encode_cell({r:0,c})];if(cell)cell.s={font:{bold:true,color:{rgb:"FFFFFF"}},fill:{fgColor:{rgb:"274C77"}},alignment:{horizontal:"center"}};}
-          for(let r=1;r<rows.length;r++)for(let c=0;c<5;c++){const cell=sheet[XLSX.utils.encode_cell({r,c})];if(cell)cell.s={font:{color:{rgb:"334155"}},fill:{fgColor:{rgb:r%2?"F1F5F9":"FFFFFF"}},border:{bottom:{style:"thin",color:{rgb:"E2E8F0"}}}};}
-          XLSX.utils.book_append_sheet(wb,sheet,name);
-        };
-        addSummary("Ringkasan Produk",makeSummary(r=>r.product_name||"Tidak diketahui","Produk",(a,b)=>b.revenue-a.revenue));
-        addSummary("Ringkasan Platform",makeSummary(r=>r.platform||"Tidak diketahui","Platform",(a,b)=>b.revenue-a.revenue));
-        addSummary("Ringkasan Bulanan",makeSummary(r=>{const date=String(r.order_date||"");return /^\\d{4}-\\d{2}-\\d{2}$/.test(date)?date.slice(0,7):"Tidak diketahui";},"Bulan",(a,b)=>a.label.localeCompare(b.label)));
-        XLSX.writeFile(wb,filename+".xlsx");
-        showToast("Excel berhasil diunduh dengan data dan ringkasan.");
-      }else if(format==="pdf"){
+      if(format==="pdf"){
         if(!window.jspdf?.jsPDF)throw new Error("Library PDF tidak termuat. Periksa koneksi internet lalu coba lagi.");
         const {jsPDF}=window.jspdf;const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
         doc.setFillColor(255,255,255);doc.rect(0,0,297,210,"F");
@@ -2015,22 +1873,20 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         doc.autoTable({
           startY:40,
           head:[documentHeaders],
-          body:documentTable.map(r=>r.map((v,i)=>[0,6,7].includes(i)?String(number(v)):[8,9].includes(i)?money(v):String(v??"—"))),
+          body:documentTable.map(r=>r.map((v,i)=>i===0||i===6?String(number(v)):i===7?money(v):String(v??"—")),
           styles:{font:"helvetica",fontSize:6.2,cellPadding:1.0,halign:"center",valign:"middle",textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:4},
           headStyles:{fillColor:[109,40,217],textColor:[255,255,255],fontStyle:"bold",halign:"center",valign:"middle",cellPadding:1.1},
           alternateRowStyles:{fillColor:[249,247,255]},
           columnStyles:{
-            0:{cellWidth:8,halign:"center"},
-            1:{cellWidth:18,halign:"center"},
-            2:{cellWidth:34,halign:"center"},
-            3:{cellWidth:20,halign:"center"},
-            4:{cellWidth:24,halign:"center"},
-            5:{cellWidth:38,halign:"center"},
+            0:{cellWidth:10,halign:"center"},
+            1:{cellWidth:22,halign:"center"},
+            2:{cellWidth:42,halign:"center"},
+            3:{cellWidth:24,halign:"center"},
+            4:{cellWidth:27,halign:"center"},
+            5:{cellWidth:52,halign:"center"},
             6:{cellWidth:18,halign:"center"},
-            7:{cellWidth:18,halign:"center"},
-            8:{cellWidth:39,halign:"center"},
-            9:{cellWidth:39,halign:"center"},
-            10:{cellWidth:17,halign:"center"}
+            7:{cellWidth:36,halign:"center"},
+            8:{cellWidth:46,halign:"center"}
           },
           margin:{left:10,right:10,bottom:14},
           didDrawPage:()=>{
@@ -2041,22 +1897,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         });
         doc.save(filename+".pdf");
         showToast("Rekap PDF berhasil diunduh.");
-      }else if(format==="jpg"){
-        if(!window.html2canvas)throw new Error("Library gambar tidak termuat. Periksa koneksi internet lalu coba lagi.");
-        const visual=buildReportVisual(range,d);
-        try{
-          const canvas=await html2canvas(visual,{backgroundColor:"#ffffff",scale:2,useCORS:true});
-          canvas.toBlob(blob=>{
-            if(blob){
-              downloadBlob(blob,filename+".jpg");
-              showToast("Rekap JPG berhasil diunduh.");
-            }else{
-              showToast("Gagal membuat gambar JPG.");
-            }
-          },"image/jpeg",0.95);
-        }finally{
-          visual.remove();
-        }
       }
     }catch(e){
       $("reportSummary").textContent=e.message;
