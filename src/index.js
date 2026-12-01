@@ -1295,7 +1295,7 @@ const HTML = `<!doctype html>
 <meta name="theme-color" content="#000000">
 <title>Capstify-Admin Z</title>
 <style>
-:root{color-scheme:dark;--bg:#000000;--panel:#2B1245;--panel-alt:#421B68;--line:#68418A;--muted:#D0C0DF;--text:#FFFFFF;--accent:#A855F7;--accent2:#55218A;--danger:#FF7777}
+:root{color-scheme:dark;--bg:#000000;--panel:#5B21B6;--panel-alt:#6D28D9;--line:#A78BFA;--muted:#F0E7FF;--text:#FFFFFF;--accent:#A855F7;--accent2:#7C3AED;--danger:#FF7777}
 *{box-sizing:border-box}
 body{margin:0;background:#000000;color:var(--text);font-family:Arial,sans-serif}
 .hidden{display:none!important}
@@ -1308,32 +1308,32 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .logo{width:50px;height:50px;font-size:25px;margin-bottom:22px}
 h1{font-size:23px;margin:0 0 9px}
 .sub{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 24px}
-label{display:block;font-size:12px;color:#c4c2ce;margin:15px 0 8px}
-input,select,textarea{width:100%;padding:13px;background:#12091B;border:1px solid #68418A;border-radius:10px;color:white;outline:none}
+label{display:block;font-size:12px;color:#F3E8FF;margin:15px 0 8px}
+input,select,textarea{width:100%;padding:13px;background:#24113D;border:1px solid #C4B5FD;border-radius:10px;color:white;outline:none}
 input:focus,select:focus,textarea:focus{border-color:#C084FC}
 .primary{padding:12px 16px;border:2px solid #E9D5FF;border-radius:13px;background:var(--accent);color:#FFFFFF;font-weight:900;box-shadow:3px 3px 0 #050609}
 .full{width:100%;margin-top:22px}
-.secondary,.logout{border:1px solid #393944;background:#421B68;color:#FFFFFF;padding:10px 13px;border-radius:9px;font-size:12px}
+.secondary,.logout{border:1px solid #C4B5FD;background:#7C3AED;color:#FFFFFF;padding:10px 13px;border-radius:9px;font-size:12px}
 .message{font-size:13px;line-height:1.5;margin-top:15px;color:var(--danger);min-height:18px}
 .app{display:block;min-height:100vh}
 .sidebar{display:none}
 .brand{display:flex;align-items:center;gap:11px;padding:4px 8px 25px}
 .brand-icon{width:40px;height:40px;font-size:21px}
 .brand strong{font-size:14px}.brand small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
-.nav-title{font-size:10px;color:#777684;padding:12px 10px 9px;letter-spacing:1px}
-.nav{width:100%;display:flex;gap:10px;text-align:left;padding:13px 12px;margin:3px 0;border:0;border-radius:10px;background:transparent;color:#aaa9b6;font-size:13px}
+.nav-title{font-size:10px;color:#E9D5FF;padding:12px 10px 9px;letter-spacing:1px}
+.nav{width:100%;display:flex;gap:10px;text-align:left;padding:13px 12px;margin:3px 0;border:0;border-radius:10px;background:transparent;color:#F3E8FF;font-size:13px}
 .nav.active{background:var(--accent2);color:#E9D5FF}
 .main{min-width:0;padding:28px;max-width:1600px;margin:0 auto}
-.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px;padding:16px 18px;background:#2B1245;border:1px solid #68418A;border-radius:20px;box-shadow:5px 5px 0 #050609}
+.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px;padding:16px 18px;background:#6D28D9;border:2px solid #A78BFA;border-radius:20px;box-shadow:5px 5px 0 #050609}
 .header h1{font-size:23px}.header p{font-size:12px;color:var(--muted);margin:7px 0 0}
-.user-area{display:flex;align-items:center;gap:12px;position:relative}.user-name{font-size:12px;color:#dedbe7}.menu-trigger{width:44px;height:44px;border:2px solid #A78BFA;border-radius:14px;background:#55218A;color:#F3E8FF;font-size:22px;font-weight:bold;box-shadow:3px 3px 0 #050609}.menu-popup{position:absolute;right:0;top:54px;width:230px;padding:10px;background:#2B1245;border:1px solid #8050A8;border-radius:17px;box-shadow:6px 6px 0 #050609;z-index:10}.menu-popup .nav{margin:3px 0;border:1px solid transparent;border-radius:12px;color:#f3f5fa}.menu-popup .nav:hover,.menu-popup .nav.active{background:#55218A;border-color:#C084FC;color:#E9D5FF}
+.user-area{display:flex;align-items:center;gap:12px;position:relative}.user-name{font-size:12px;color:#FFFFFF}.menu-trigger{width:44px;height:44px;border:2px solid #A78BFA;border-radius:14px;background:#55218A;color:#F3E8FF;font-size:22px;font-weight:bold;box-shadow:3px 3px 0 #050609}.menu-popup{position:absolute;right:0;top:54px;width:230px;padding:10px;background:#6D28D9;border:2px solid #C4B5FD;border-radius:17px;box-shadow:6px 6px 0 #050609;z-index:10}.menu-popup .nav{margin:3px 0;border:1px solid transparent;border-radius:12px;color:#FFFFFF}.menu-popup .nav:hover,.menu-popup .nav.active{background:#55218A;border-color:#C084FC;color:#E9D5FF}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
 .stat,.panel{background:var(--panel);border:2px solid #68418A;border-radius:19px;padding:18px;box-shadow:4px 4px 0 #050609}
-.stat-icon{font-size:21px;margin-bottom:15px}.stat-label{font-size:12px;color:#aaa8b6}
+.stat-icon{font-size:21px;margin-bottom:15px}.stat-label{font-size:12px;color:#F3E8FF}
 .stat-value{font-size:25px;font-weight:bold;margin-top:9px;overflow-wrap:anywhere}
-.stat-note{font-size:10px;color:#858392;margin-top:8px}
-.revenue{margin-top:15px;background:#421B68;border:2px solid #C084FC;border-radius:19px;padding:19px;box-shadow:4px 4px 0 #050609}
-.revenue-label{font-size:12px;color:#aaa8b6}.revenue-value{font-size:24px;font-weight:bold;margin-top:10px}
+.stat-note{font-size:10px;color:#E9D5FF;margin-top:8px}
+.revenue{margin-top:15px;background:#7C3AED;border:2px solid #C4B5FD;border-radius:19px;padding:19px;box-shadow:4px 4px 0 #050609}
+.revenue-label{font-size:12px;color:#F3E8FF}.revenue-value{font-size:24px;font-weight:bold;margin-top:10px}
 .bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:15px}
 .panel h3{font-size:13px;margin:0 0 12px}.panel p{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
 .section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:17px}
@@ -1343,11 +1343,11 @@ input:focus,select:focus,textarea:focus{border-color:#C084FC}
 .table-wrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:13px}
 table{width:100%;border-collapse:collapse;min-width:650px}
 th,td{text-align:left;padding:14px;border-bottom:1px solid var(--line);font-size:12px}
-th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
-.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #454452;border-radius:7px;background:#421B68;color:#FFFFFF;font-size:11px;margin-right:4px}
+th{color:var(--muted);font-weight:normal}td{color:#FFFFFF}
+.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #C4B5FD;border-radius:9px;background:#7C3AED;color:#FFFFFF;font-size:11px;margin-right:4px}
 .action.delete{color:var(--danger)}.empty{text-align:center;color:var(--muted);padding:35px}
 .modal-bg{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
-.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#2B1245;border:1px solid #8050A8;border-radius:22px;padding:23px;box-shadow:7px 7px 0 #050609}
+.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#6D28D9;border:2px solid #C4B5FD;border-radius:22px;padding:23px;box-shadow:7px 7px 0 #050609}
 .modal h2{font-size:18px;margin:0 0 17px}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
 .notice{font-size:12px;margin-top:12px;color:var(--danger);line-height:1.5;min-height:18px}
@@ -1437,12 +1437,14 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   </section>
 
   <section id="reportsPage" class="hidden">
-   <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Unduh laporan berdasarkan periode.</p></div></div>
+   <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Laporan lengkap tersimpan dan diperbarui di Google Drive.</p></div></div>
    <div class="panel">
     <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
-    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="pdf">PDF (.pdf)</option><option value="xlsx">Excel Spreadsheet (.xlsx)</option><option value="csv">CSV (.csv)</option></select></div></div>
-    <div class="form-grid" style="margin-top:14px"><button id="saveReportDrive" class="secondary" type="button">☁ Simpan salinan di Google Sheets</button><button id="downloadReport" class="primary" type="button">⬇ Download Laporan</button></div>
-    <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><p class="muted" style="margin-top:8px">Spreadsheet diunduh langsung sebagai CSV dan dapat dibuka di Excel atau Google Sheets. Tidak perlu membuka Google Drive.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
+    <label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date">
+    <button id="saveReportDrive" class="primary" type="button" style="margin-top:18px;width:100%">☁️ Buat / Perbarui Laporan di Google Drive</button>
+    <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p>
+    <p class="muted" style="margin-top:8px">Laporan tersimpan dalam satu Google Spreadsheet lengkap: Dashboard, Harian, Mingguan, Bulanan, dan Detail Pesanan. Data periode yang sama diperbarui, bukan dibuat berulang.</p>
+    <div id="reportSummary" class="muted" style="margin-top:12px"></div>
    </div>
   </section>
  </main>
@@ -1509,7 +1511,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 (() => {
   "use strict";
@@ -1679,7 +1680,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       stock: ["Pergerakan Stok", "Riwayat stok masuk dan keluar"],
       orders: ["Pesanan", "Catat dan proses pesanan dari semua platform"],
       trash: ["Tempat Sampah Pesanan", "Pulihkan atau hapus permanen pesanan"],
-      reports: ["Rekap Penjualan", "Unduh laporan harian, mingguan, atau bulanan"],
+      reports: ["Rekap Penjualan", "Simpan laporan lengkap ke Google Drive"],
       backups: ["Backup Google Drive", "Cadangkan dan pulihkan data bisnis"]
     };
     $("pageTitle").textContent = titles[page][0];
@@ -2003,7 +2004,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function reportDates(){const raw=$("reportDate").value||dateOnly(new Date());const d=new Date(raw+"T12:00:00");let from,to;const period=$("reportPeriod").value;if(period==="monthly"){from=new Date(d.getFullYear(),d.getMonth(),1);to=new Date(d.getFullYear(),d.getMonth()+1,0);}else if(period==="weekly"){const day=(d.getDay()+6)%7;from=new Date(d);from.setDate(d.getDate()-day);to=new Date(from);to.setDate(from.getDate()+6);}else{from=new Date(d);to=new Date(d);}return {from:dateOnly(from),to:dateOnly(to)};}
   function updateReportRange(){if(!$('reportDate').value)$('reportDate').value=dateOnly(new Date());const r=reportDates();$('reportRange').textContent=\`Periode: \${r.from} sampai \${r.to}\`;}
   $("reportPeriod").addEventListener("change",updateReportRange);$("reportDate").addEventListener("change",updateReportRange);
-  function downloadBlob(blob, filename){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
   function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan",partially_refunded:"Refund",refunded:"Refund"})[String(status||"new").toLowerCase()]||String(status||"—");}
@@ -2015,14 +2015,6 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   });}
   function reportDocumentRows(rows){return reportTableRows(rows);}
   function csvValue(value){let text=String(value??"");if("=+@-".includes(text[0])||text.charCodeAt(0)===9||text.charCodeAt(0)===13)text="'"+text;return '"'+text.replace(/"/g,'""')+'"';}
-  function buildReportCsv(data){
-    const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk / Keterangan","Qty","Total Produk","Refund / Pembatalan","Status"];
-    const detail=reportDocumentRows(data.rows||[]).map(row=>row.map((v,i)=>i===7&&v!==""?money(v):i===8&&v!==""?"-"+money(v):v));
-    const summary=data.summary||{};
-    const lines=[headers,...detail,[],["RINGKASAN"],["Jumlah Pesanan",number(summary.orderCount)],["Omzet Kotor",money(summary.revenue)],["Refund / Pembatalan","-"+money(summary.refunds)],["Pendapatan Bersih",money(summary.netRevenue)]];
-    return "\\uFEFF"+lines.map(row=>row.map(csvValue).join(",")).join("\\r\\n");
-  }
-
   $("saveReportDrive").addEventListener("click", async () => {
     const range = reportDates();
     const button = $("saveReportDrive");
@@ -2034,7 +2026,16 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         body: { from: range.from, to: range.to, period: $("reportPeriod").value }
       });
       $("reportSummary").textContent = result.message;
-      if (result.spreadsheetUrl) window.open(result.spreadsheetUrl, "_blank", "noopener");
+      if (result.spreadsheetUrl && /^https:\/\/docs\.google\.com\/spreadsheets\//.test(result.spreadsheetUrl)) {
+        const link = document.createElement("a");
+        link.href = result.spreadsheetUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Buka Google Spreadsheet lengkap ↗";
+        link.style.cssText = "display:inline-block;margin-top:10px;color:#FFFFFF;font-weight:700;text-decoration:underline";
+        $("reportSummary").appendChild(document.createElement("br"));
+        $("reportSummary").appendChild(link);
+      }
       showToast(result.message);
     } catch (error) {
       $("reportSummary").textContent = error.message;
@@ -2044,55 +2045,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     }
   });
 
-  $("downloadReport").addEventListener("click",async()=>{
-    const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
-    try{
-      const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
-      const summary=d.summary||{};
-      $("reportSummary").textContent=\`Pesanan dibuat: \${number(summary.orderCount)} · Omzet kotor: \${money(summary.revenue)} · Refund / Pembatalan: \${money(summary.refunds)} · Pendapatan bersih: \${money(summary.netRevenue)}\`;
-      const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
-      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk / Keterangan","Qty","Total Produk","Refund / Pembatalan","Status"];
-      const documentTable=reportDocumentRows(d.rows||[]);
-      if(format==="xlsx"){
-        if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet atau pilih format CSV.");
-        const excelRows=[documentHeaders,...documentTable.map(row=>row.map((v,i)=>i===8&&v!==""?-Number(v):v)),[],["RINGKASAN"],["Jumlah Pesanan",Number(summary.orderCount||0)],["Omzet Kotor",Number(summary.revenue||0)],["Refund / Pembatalan",-Number(summary.refunds||0)],["Pendapatan Bersih",Number(summary.netRevenue||0)]];
-        const sheet=window.XLSX.utils.aoa_to_sheet(excelRows);
-        sheet["!cols"]=[{wch:7},{wch:13},{wch:22},{wch:16},{wch:17},{wch:30},{wch:8},{wch:17},{wch:22},{wch:18}];
-        for(let r=2;r<=documentTable.length+1;r++){
-          for(const c of [7,8]){const cell=sheet[window.XLSX.utils.encode_cell({r,c})];if(cell)cell.z='"Rp" #,##0;[Red]-"Rp" #,##0';}
-        }
-        const workbook=window.XLSX.utils.book_new();
-        window.XLSX.utils.book_append_sheet(workbook,sheet,"Rekap Penjualan");
-        const bytes=window.XLSX.write(workbook,{bookType:"xlsx",type:"array"});
-        downloadBlob(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),filename+".xlsx");
-        showToast("File Excel berhasil diunduh langsung.");
-      }else if(format==="csv"){
-        const csv=buildReportCsv(d);
-        downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}),filename+".csv");
-        showToast("Spreadsheet CSV berhasil diunduh langsung.");
-      }else if(format==="pdf"){
-        if(!window.jspdf?.jsPDF)throw new Error("Library PDF tidak termuat. Periksa koneksi internet lalu coba lagi.");
-        const {jsPDF}=window.jspdf;const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
-        doc.setFillColor(255,255,255);doc.rect(0,0,297,210,"F");
-        doc.setTextColor(100,70,130);doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("CAPSTIFY",12,12);
-        doc.setTextColor(15,23,42);doc.setFontSize(17);doc.text(reportTitle(),12,21);
-        doc.setFont("helvetica","normal");doc.setFontSize(8);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,12,27);
-        doc.setFontSize(8);doc.text(\`Pesanan: \${number(summary.orderCount)}   Omzet kotor: \${money(summary.revenue)}   Refund / Pembatalan: \${money(summary.refunds)}   Pendapatan bersih: \${money(summary.netRevenue)}\`,12,34);
-        doc.autoTable({
-          startY:41, head:[documentHeaders],
-          body:documentTable.map(r=>r.map((v,i)=>v===""?"":i===0||i===6?String(number(v)):i===7?money(v):i===8?"-"+money(v):String(v??"—"))),
-          styles:{font:"helvetica",fontSize:6.1,cellPadding:1.0,halign:"center",valign:"middle",textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:4},
-          headStyles:{fillColor:[126,34,206],textColor:[255,255,255],fontStyle:"bold",halign:"center",valign:"middle",cellPadding:1.1},
-          alternateRowStyles:{fillColor:[249,245,255]},
-          columnStyles:{0:{cellWidth:8},1:{cellWidth:20},2:{cellWidth:34},3:{cellWidth:21},4:{cellWidth:23},5:{cellWidth:49},6:{cellWidth:12},7:{cellWidth:32},8:{cellWidth:40},9:{cellWidth:28}},
-          margin:{left:10,right:10,bottom:14},
-          didDrawPage:()=>{doc.setFontSize(7);doc.setTextColor(107,114,128);doc.text(\`Rekap Penjualan Capstify · Halaman \${doc.internal.getNumberOfPages()}\`,12,205);}
-        });
-        doc.save(filename+".pdf");showToast("Rekap PDF berhasil diunduh.");
-      }
-    }catch(e){$("reportSummary").textContent=e.message;showToast(e.message);}
-    finally{btn.disabled=false;}
-  });
+
 
   initialize();
 })();
