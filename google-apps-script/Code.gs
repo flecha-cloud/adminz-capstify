@@ -304,6 +304,7 @@ function doPost(e) {
     const rows = Array.isArray(payload.rows) ? payload.rows : [];
     const summary = payload.summary || {};
     const spreadsheet = getOrCreateReportSpreadsheet_();
+    ensureReportTabs_(spreadsheet);
     upsertReportDetails_(spreadsheet, rows);
     upsertReportPeriod_(spreadsheet, period, from, to, Number(summary.orderCount || 0), Number(summary.revenue || 0), Number(summary.refunds || 0), Number(summary.netRevenue || (Number(summary.revenue || 0) - Number(summary.refunds || 0))), rows);
     refreshReportDashboard_(spreadsheet, summary);
@@ -336,6 +337,20 @@ function getOrCreateReportSpreadsheet_() {
   dashboard.getRange(1, 1, 1, 2).setValues([["CAPSTIFY", "LAPORAN PENJUALAN"]]);
   dashboard.getRange(1, 1, 1, 2).setFontWeight("bold").setFontSize(16);
   return spreadsheet;
+}
+
+function ensureReportTabs_(spreadsheet) {
+  const tabs = [
+    { name: "Harian", headers: ["Tanggal", "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Omzet Kotor", "Diperbarui", "Refund / Pembatalan", "Omzet Bersih"] },
+    { name: "Mingguan", headers: ["Periode Minggu", "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Omzet Kotor", "Diperbarui", "Refund / Pembatalan", "Omzet Bersih"] },
+    { name: "Bulanan", headers: ["Periode Bulan", "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Omzet Kotor", "Diperbarui", "Refund / Pembatalan", "Omzet Bersih"] },
+    { name: "Detail Pesanan", headers: ["Tanggal", "Nomor Pesanan", "Platform", "Pembayaran", "Produk / Keterangan", "Jumlah", "Total Harga Produk", "Refund / Pembatalan", "Status", "Nomor Resi", "Kunci Baris"] }
+  ];
+  tabs.forEach(tab => {
+    const sheet = spreadsheet.getSheetByName(tab.name) || spreadsheet.insertSheet(tab.name);
+    if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, tab.headers.length).setValues([tab.headers]);
+    styleReportSheet_(sheet, tab.headers.length);
+  });
 }
 
 function upsertReportDetails_(spreadsheet, rows) {
