@@ -1880,7 +1880,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
         doc.autoTable({
           startY:40,
           head:[documentHeaders],
-          body:documentTable.map(r=>r.map((v,i)=>i===0||i===6?String(number(v)):i===7?money(v):String(v??"—")),
+          body:documentTable.map(r=>r.map((v,i)=>i===0||i===6?String(number(v)):i===7?money(v):String(v??"—"))),
           styles:{font:"helvetica",fontSize:6.2,cellPadding:1.0,halign:"center",valign:"middle",textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:4},
           headStyles:{fillColor:[109,40,217],textColor:[255,255,255],fontStyle:"bold",halign:"center",valign:"middle",cellPadding:1.1},
           alternateRowStyles:{fillColor:[249,247,255]},
