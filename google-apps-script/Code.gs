@@ -305,8 +305,8 @@ function doPost(e) {
     const summary = payload.summary || {};
     const spreadsheet = getOrCreateReportSpreadsheet_();
     upsertReportDetails_(spreadsheet, rows);
-    upsertReportPeriod_(spreadsheet, period, from, to, Number(summary.orderCount || 0), Number(summary.revenue || 0), rows);
-    refreshReportDashboard_(spreadsheet);
+    upsertReportPeriod_(spreadsheet, period, from, to, Number(summary.orderCount || 0), Number(summary.revenue || 0), Number(summary.refunds || 0), Number(summary.netRevenue || (Number(summary.revenue || 0) - Number(summary.refunds || 0))), rows);
+    refreshReportDashboard_(spreadsheet, summary);
     SpreadsheetApp.flush();
     return reportJson_({ success: true, spreadsheetUrl: spreadsheet.getUrl(), message: "Laporan berhasil diperbarui di Google Drive." });
   } catch (err) {
@@ -341,32 +341,39 @@ function getOrCreateReportSpreadsheet_() {
 function upsertReportDetails_(spreadsheet, rows) {
   const name = "Detail Pesanan";
   const sheet = spreadsheet.getSheetByName(name) || spreadsheet.insertSheet(name);
-  const headers = ["Tanggal", "Nomor Pesanan", "Platform", "Pembayaran", "Produk", "Jumlah", "Total Harga Produk", "Status", "Nomor Resi", "Kunci Baris"];
-  if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const headers = ["Tanggal", "Nomor Pesanan", "Platform", "Pembayaran", "Produk", "Jumlah", "Total Harga Produk", "Status", "Nomor Resi", "Kunci Baris", "Refund Pesanan", "Status Refund", "Stok Dikembalikan"];
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   const existing = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues() : [];
   const index = new Map();
   existing.forEach((row, i) => index.set(String(row[9] || ""), i + 2));
   const append = [];
+  const refundWritten = new Set();
   rows.forEach(row => {
-    const key = [row.order_number || "", row.item_id || row.product_id || "", row.product_name || ""].join("|");
-    const values = [row.order_date || "", row.order_number || "", row.platform || "", String(row.payment_method || "non_cod").toLowerCase() === "cod" ? "COD" : "NONCOD", row.product_name || "", Number(row.quantity || 0), Number(row.subtotal || 0), row.order_status || "", row.tracking_number || "", key];
+    const orderNumber = String(row.order_number || "");
+    const key = [orderNumber, row.item_id || row.product_id || "", row.product_name || ""].join("|");
+    const refundForThisRow = refundWritten.has(orderNumber) ? 0 : Number(row.refund_amount || 0);
+    refundWritten.add(orderNumber);
+    const values = [row.order_date || "", orderNumber, row.platform || "", String(row.payment_method || "non_cod").toLowerCase() === "cod" ? "COD" : "NONCOD", row.product_name || "", Number(row.quantity || 0), Number(row.subtotal || 0), row.order_status || "", row.tracking_number || "", key, refundForThisRow, row.refund_status || "none", Number(row.stock_returned || 0) === 1 ? "Ya" : "Tidak"];
     const target = index.get(key);
     if (target) sheet.getRange(target, 1, 1, headers.length).setValues([values]);
     else append.push(values);
   });
   if (append.length) sheet.getRange(sheet.getLastRow() + 1, 1, append.length, headers.length).setValues(append);
   styleReportSheet_(sheet, headers.length);
+  sheet.hideColumns(10);
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 7, sheet.getLastRow() - 1, 1).setNumberFormat('"Rp" #,##0');
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 11, sheet.getLastRow() - 1, 1).setNumberFormat('"Rp" #,##0');
 }
 
-function upsertReportPeriod_(spreadsheet, period, from, to, orderCount, revenue, rows) {
+function upsertReportPeriod_(spreadsheet, period, from, to, orderCount, revenue, refunds, netRevenue, rows) {
   const config = {
     daily: { name: "Harian", label: "Tanggal" },
     weekly: { name: "Mingguan", label: "Periode Minggu" },
     monthly: { name: "Bulanan", label: "Periode Bulan" }
   }[period];
   const sheet = spreadsheet.getSheetByName(config.name) || spreadsheet.insertSheet(config.name);
-  const headers = [config.label, "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Total Omzet", "Diperbarui"];
-  if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const headers = [config.label, "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Omzet Kotor", "Diperbarui", "Total Refund", "Omzet Bersih"];
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   const key = from + "|" + to;
   const last = sheet.getLastRow();
   let targetRow = 0;
@@ -377,26 +384,36 @@ function upsertReportPeriod_(spreadsheet, period, from, to, orderCount, revenue,
     }
   }
   const quantity = rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0);
-  const values = [key, from, to, orderCount, quantity, revenue, new Date()];
+  const values = [key, from, to, orderCount, quantity, revenue, new Date(), refunds, netRevenue];
   if (targetRow) sheet.getRange(targetRow, 1, 1, headers.length).setValues([values]);
   else sheet.getRange(last + 1, 1, 1, headers.length).setValues([values]);
   styleReportSheet_(sheet, headers.length);
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 6, sheet.getLastRow() - 1, 1).setNumberFormat('"Rp" #,##0');
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 8, sheet.getLastRow() - 1, 2).setNumberFormat('"Rp" #,##0');
 }
 
-function refreshReportDashboard_(spreadsheet) {
+function refreshReportDashboard_(spreadsheet, summary) {
   const sheet = spreadsheet.getSheetByName("Dashboard") || spreadsheet.insertSheet("Dashboard", 0);
   sheet.clear();
+  const gross = Number(summary.revenue || 0);
+  const refunds = Number(summary.refunds || 0);
+  const net = Number(summary.netRevenue != null ? summary.netRevenue : gross - refunds);
   const rows = [
     ["CAPSTIFY - LAPORAN PENJUALAN", ""],
     ["Terakhir diperbarui", new Date()],
     ["Sumber data", "Website Capstify-Admin Z"],
+    ["Jumlah Pesanan pada Periode Terakhir", Number(summary.orderCount || 0)],
+    ["Omzet Kotor pada Periode Terakhir", gross],
+    ["Total Refund pada Periode Terakhir", refunds],
+    ["Omzet Bersih pada Periode Terakhir", net],
     ["Arsip detail", "Detail Pesanan"],
     ["Rekap", "Harian | Mingguan | Bulanan"]
   ];
   sheet.getRange(1, 1, rows.length, 2).setValues(rows);
-  sheet.getRange(1, 1, 1, 2).merge().setFontWeight("bold").setFontSize(16);
-  sheet.setColumnWidth(1, 220);
+  sheet.getRange(1, 1, 1, 2).merge().setFontWeight("bold").setFontSize(16).setBackground("#302744").setFontColor("#FFFFFF");
+  sheet.setColumnWidth(1, 270);
   sheet.setColumnWidth(2, 360);
+  sheet.getRange(5, 2, 3, 1).setNumberFormat('"Rp" #,##0');
 }
 
 function styleReportSheet_(sheet, columnCount) {
