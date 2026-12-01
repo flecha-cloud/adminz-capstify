@@ -471,7 +471,7 @@ async function api(request, env, path) {
 
   if (method === "GET" && path === "/api/products") {
     const result = await env.DB.prepare(`
-      SELECT id, name, stock, created_at
+      SELECT id, sku, name, stock, created_at
       FROM products ORDER BY id DESC
     `).all();
     return json({ success: true, products: result.results || [] });
@@ -489,10 +489,12 @@ async function api(request, env, path) {
     if (duplicate) return json({ success: false, message: "Nama produk sudah ada di katalog. Gunakan produk yang tersedia agar tidak tercatat dua kali." }, 409);
 
     try {
+      const requestedCode = typeof b.sku === "string" ? b.sku.trim() : "";
+      const productCode = requestedCode || `AUTO-${Date.now()}-${randomHex(3)}`;
       const result = await env.DB.prepare(`
         INSERT INTO products (sku, name, variant, price, stock)
         VALUES (?, ?, '', 0, ?)
-      `).bind(`AUTO-${Date.now()}-${randomHex(3)}`, p.name, p.stock).run();
+      `).bind(productCode, p.name, p.stock).run();
 
       const id = Number(result.meta?.last_row_id || 0);
       const statements = [
@@ -531,17 +533,19 @@ async function api(request, env, path) {
     if (method === "PUT") {
       const b = await readBody(request);
       if (!b) return json({ success: false, message: "Data tidak valid." }, 400);
-      const old = await env.DB.prepare("SELECT id FROM products WHERE id = ?")
+      const old = await env.DB.prepare("SELECT id, sku FROM products WHERE id = ?")
         .bind(id).first();
       if (!old) return json({ success: false, message: "Produk tidak ditemukan." }, 404);
       // Edit produk hanya mengubah metadata. Stok dikelola melalui transaksi stok
       // khusus agar nilai stok lama dari form tidak pernah menimpa transaksi baru.
       const p = validProduct({ ...b, stock: 0 });
       if (p.error) return json({ success: false, message: p.error }, 400);
+      const requestedCode = typeof b.sku === "string" ? b.sku.trim() : "";
+      const productCode = requestedCode || (String(old.sku || "").startsWith("AUTO-") ? old.sku : `AUTO-${Date.now()}-${randomHex(3)}`);
 
       try {
         const statements = [
-          env.DB.prepare("UPDATE products SET name = ? WHERE id = ?").bind(p.name, id)
+          env.DB.prepare("UPDATE products SET sku = ?, name = ? WHERE id = ?").bind(productCode, p.name, id)
         ];
         statements.push(env.DB.prepare(`
           INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
@@ -1218,7 +1222,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   <section id="productsPage" class="hidden">
    <div class="section-head"><div><h2>Daftar Produk</h2><p class="muted">Kelola nama produk dan stok fisik.</p></div><button id="addProductButton" class="primary" type="button">＋ Tambah Produk</button></div>
    <div class="toolbar"><input id="productSearch" type="search" placeholder="Cari nama produk..."><button id="refreshProducts" class="secondary" type="button">↻ Muat ulang</button></div>
-   <div class="table-wrap"><table><thead><tr><th>Nama Produk</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="productsBody"><tr><td colspan="3" class="empty">Memuat produk...</td></tr></tbody></table></div>
+   <div class="table-wrap"><table><thead><tr><th>Kode Produk</th><th>Nama Produk</th><th>Stok</th><th>Aksi</th></tr></thead><tbody id="productsBody"><tr><td colspan="4" class="empty">Memuat produk...</td></tr></tbody></table></div>
   </section>
 
   <section id="stockPage" class="hidden">
@@ -1269,6 +1273,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   <h2 id="productModalTitle">Tambah Produk</h2>
   <form id="productForm">
    <div class="form-grid">
+    <div style="grid-column:1/-1"><label>Kode Produk <span class="muted">(opsional)</span></label><input id="productSku" maxlength="80" placeholder="Boleh dikosongkan"></div>
     <div style="grid-column:1/-1"><label>Nama Produk</label><input id="productName" required maxlength="150" placeholder="Nama produk"></div>
     <div style="grid-column:1/-1"><label>Stok Fisik</label><input id="productStock" type="number" min="0" step="1" required></div>
    </div>
@@ -1508,25 +1513,26 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   document.addEventListener("click",e=>{if(!e.target.closest("#menuPopup")&&!e.target.closest("#menuTrigger"))closeMenuPopup();});
 
   async function loadProducts() {
-    $("productsBody").innerHTML = '<tr><td colspan="3" class="empty">Memuat produk...</td></tr>';
+    $("productsBody").innerHTML = '<tr><td colspan="4" class="empty">Memuat produk...</td></tr>';
     try {
       const data = await apiFetch("/api/products");
       products = data.products || [];
       renderProducts();
     } catch (error) {
-      $("productsBody").innerHTML = '<tr><td colspan="3" class="empty">' + escapeHtml(error.message) + '</td></tr>';
+      $("productsBody").innerHTML = '<tr><td colspan="4" class="empty">' + escapeHtml(error.message) + '</td></tr>';
     }
   }
 
   function renderProducts() {
     const query = $("productSearch").value.trim().toLowerCase();
-    const filtered = products.filter(p => String(p.name || "").toLowerCase().includes(query));
+    const filtered = products.filter(p => [p.sku, p.name].some(v => String(v || "").toLowerCase().includes(query)));
     if (!filtered.length) {
-      $("productsBody").innerHTML = '<tr><td colspan="3" class="empty">Belum ada produk yang cocok.</td></tr>';
+      $("productsBody").innerHTML = '<tr><td colspan="4" class="empty">Belum ada produk yang cocok.</td></tr>';
       return;
     }
     $("productsBody").innerHTML = filtered.map(p => \`
       <tr>
+        <td>${escapeHtml(String(p.sku || "").startsWith("AUTO-") ? "-" : (p.sku || "-"))}</td>
         <td>${escapeHtml(p.name)}</td>
         <td>${number(p.stock)}</td>
         <td>
@@ -1552,6 +1558,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     $("productNotice").textContent = "";
     const product = id ? products.find(p => Number(p.id) === id) : null;
     $("productModalTitle").textContent = product ? "Edit Produk" : "Tambah Produk";
+    $("productSku").value = product && !String(product.sku || "").startsWith("AUTO-") ? (product.sku || "") : "";
     $("productName").value = product?.name || "";
     $("productStock").value = product?.stock ?? 0;
     $("productStock").previousElementSibling.textContent = product ? "Stok (ubah melalui menu stok)" : "Stok awal";
@@ -1577,7 +1584,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     const button = $("saveProduct");
     button.disabled = true;
     $("productNotice").textContent = "";
-    const body = { name: $("productName").value };
+    const body = { sku: $("productSku").value, name: $("productName").value };
     if (!editingId) body.stock = Number($("productStock").value);
     try {
       const path = editingId ? "/api/products/" + editingId : "/api/products";
