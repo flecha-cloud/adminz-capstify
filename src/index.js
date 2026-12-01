@@ -5,7 +5,7 @@ let addonSchemaPromise = null;
 let sessionSchemaPromise = null;
 const BACKUP_TABLES = {
   products: ["id", "sku", "name", "variant", "price", "stock", "created_at"],
-  orders: ["id", "order_number", "platform", "customer_name", "customer_phone", "shipping_address", "total_amount", "payment_status", "payment_method", "stock_deducted", "order_status", "order_date", "created_at", "updated_at", "deleted_at", "deleted_by"],
+  orders: ["id", "order_number", "platform", "customer_name", "customer_phone", "shipping_address", "total_amount", "payment_status", "payment_method", "stock_deducted", "order_status", "order_date", "created_at", "updated_at", "deleted_at", "deleted_by", "refund_amount", "refund_status", "stock_returned", "refund_processed_at", "cancelled_at"],
   order_items: ["id", "order_id", "product_id", "sku", "product_name", "variant", "quantity", "unit_price", "subtotal"],
   shipments: ["id", "order_id", "courier", "tracking_number", "shipping_status", "shipped_at", "delivered_at", "notes", "created_at"],
   stock_movements: ["id", "product_id", "movement_type", "quantity", "reference", "notes", "created_at"],
@@ -213,9 +213,21 @@ async function dashboardStats(env) {
       (SELECT COUNT(*) FROM orders
        WHERE deleted_at IS NULL AND LOWER(COALESCE(order_status,'new'))
        NOT IN ('shipped','delivered','completed','partially_refunded','refunded','cancelled')) AS pending,
-      (SELECT COALESCE(SUM(total_amount - COALESCE(refund_amount,0)),0) FROM orders
-       WHERE deleted_at IS NULL AND (COALESCE(stock_deducted,0) = 1 OR LOWER(COALESCE(order_status,'')) IN ('packed','shipped','delivered','completed','partially_refunded','refunded')) AND LOWER(COALESCE(order_status,'')) != 'cancelled'
-         AND date(created_at, '+7 hours') = date('now', '+7 hours')) AS revenue
+      (
+        SELECT COALESCE(SUM(total_amount),0) FROM orders
+        WHERE deleted_at IS NULL AND COALESCE(order_date, date(created_at, '+7 hours')) = date('now', '+7 hours')
+      )
+      - (
+        SELECT COALESCE(SUM(refund_amount),0) FROM orders
+        WHERE deleted_at IS NULL AND refund_processed_at IS NOT NULL
+          AND date(refund_processed_at, '+7 hours') = date('now', '+7 hours')
+      )
+      - (
+        SELECT COALESCE(SUM(total_amount),0) FROM orders
+        WHERE deleted_at IS NULL AND cancelled_at IS NOT NULL
+          AND date(cancelled_at, '+7 hours') = date('now', '+7 hours')
+          AND COALESCE(refund_amount,0) = 0
+      ) AS revenue
   `).first();
 }
 
@@ -232,6 +244,92 @@ function validProduct(body) {
 async function readBody(request) {
   try { return await request.json(); }
   catch { return null; }
+}
+
+async function buildReportData(env, from, to) {
+  const salesResult = await env.DB.prepare(`
+    SELECT 'sale' AS row_type, '' AS adjustment_type, 0 AS adjustment_amount,
+      COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
+      o.created_at, o.order_number, o.platform, o.total_amount, o.payment_method, o.order_status,
+      COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.refund_status,'none') AS refund_status,
+      COALESCE(o.stock_returned,0) AS stock_returned, sh.tracking_number,
+      oi.id AS item_id, oi.product_id, oi.sku, oi.product_name, oi.variant,
+      COALESCE(oi.quantity,0) AS quantity, COALESCE(oi.unit_price,0) AS unit_price,
+      COALESCE(oi.subtotal,0) AS subtotal, '' AS event_date
+    FROM orders o
+    LEFT JOIN order_items oi ON oi.order_id = o.id
+    LEFT JOIN shipments sh ON sh.order_id = o.id
+    WHERE o.deleted_at IS NULL
+      AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
+    ORDER BY COALESCE(o.order_date, date(o.created_at, '+7 hours')) ASC, o.id ASC, oi.id ASC
+  `).bind(from, to).all();
+
+  const adjustmentResult = await env.DB.prepare(`
+    SELECT 'adjustment' AS row_type, 'refund' AS adjustment_type,
+      COALESCE(o.refund_amount,0) AS adjustment_amount,
+      date(o.refund_processed_at, '+7 hours') AS order_date,
+      o.created_at, o.order_number, o.platform, o.total_amount, o.payment_method, o.order_status,
+      COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.refund_status,'none') AS refund_status,
+      COALESCE(o.stock_returned,0) AS stock_returned, '' AS tracking_number,
+      NULL AS item_id, NULL AS product_id, '' AS sku, 'Refund' AS product_name, '' AS variant,
+      0 AS quantity, 0 AS unit_price, 0 AS subtotal,
+      date(o.refund_processed_at, '+7 hours') AS event_date
+    FROM orders o
+    WHERE o.deleted_at IS NULL AND COALESCE(o.refund_amount,0) > 0
+      AND o.refund_processed_at IS NOT NULL
+      AND date(o.refund_processed_at, '+7 hours') BETWEEN ? AND ?
+    UNION ALL
+    SELECT 'adjustment' AS row_type, 'cancelled' AS adjustment_type,
+      COALESCE(o.total_amount,0) AS adjustment_amount,
+      date(o.cancelled_at, '+7 hours') AS order_date,
+      o.created_at, o.order_number, o.platform, o.total_amount, o.payment_method, 'cancelled' AS order_status,
+      COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.refund_status,'none') AS refund_status,
+      COALESCE(o.stock_returned,0) AS stock_returned, '' AS tracking_number,
+      NULL AS item_id, NULL AS product_id, '' AS sku, 'Pembatalan' AS product_name, '' AS variant,
+      0 AS quantity, 0 AS unit_price, 0 AS subtotal,
+      date(o.cancelled_at, '+7 hours') AS event_date
+    FROM orders o
+    WHERE o.deleted_at IS NULL AND LOWER(COALESCE(o.order_status,'')) = 'cancelled'
+      AND o.cancelled_at IS NOT NULL
+      AND date(o.cancelled_at, '+7 hours') BETWEEN ? AND ?
+      AND COALESCE(o.refund_amount,0) = 0
+    ORDER BY event_date ASC, order_number ASC
+  `).bind(from, to, from, to).all();
+
+  const summary = await env.DB.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM orders WHERE deleted_at IS NULL
+        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS order_count,
+      (SELECT COALESCE(SUM(total_amount),0) FROM orders WHERE deleted_at IS NULL
+        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS revenue,
+      (SELECT COALESCE(SUM(refund_amount),0) FROM orders WHERE deleted_at IS NULL
+        AND refund_processed_at IS NOT NULL
+        AND date(refund_processed_at, '+7 hours') BETWEEN ? AND ?) AS refund_amount,
+      (SELECT COALESCE(SUM(total_amount),0) FROM orders WHERE deleted_at IS NULL
+        AND LOWER(COALESCE(order_status,'')) = 'cancelled' AND cancelled_at IS NOT NULL
+        AND date(cancelled_at, '+7 hours') BETWEEN ? AND ?
+        AND COALESCE(refund_amount,0) = 0) AS cancellation_amount
+  `).bind(from, to, from, to, from, to, from, to).first();
+
+  const refundAmount = Number(summary?.refund_amount || 0);
+  const cancellationAmount = Number(summary?.cancellation_amount || 0);
+  const revenue = Number(summary?.revenue || 0);
+  const deductions = refundAmount + cancellationAmount;
+  const rows = [...(salesResult.results || []), ...(adjustmentResult.results || [])]
+    .sort((a, b) => String(a.order_date || '').localeCompare(String(b.order_date || '')) ||
+      String(a.order_number || '').localeCompare(String(b.order_number || '')) ||
+      (a.row_type === 'adjustment' ? 1 : -1));
+  return {
+    rows,
+    summary: {
+      orderCount: Number(summary?.order_count || 0),
+      revenue,
+      refunds: deductions,
+      refundAmount,
+      cancellationAmount,
+      netRevenue: revenue - deductions
+    }
+  };
 }
 
 async function api(request, env, path) {
@@ -398,6 +496,9 @@ async function api(request, env, path) {
           if (row[c] !== undefined && row[c] !== null) return row[c];
           if (c === "payment_method") return "non_cod";
           if (c === "stock_deducted") return legacyDeducted;
+          if (c === "refund_amount") return 0;
+          if (c === "refund_status") return "none";
+          if (c === "stock_returned") return 0;
           return null;
         });
         const placeholders = columns.map(() => "?").join(",");
@@ -803,12 +904,13 @@ async function api(request, env, path) {
     const refundAmount = Number(b?.refundAmount);
     const returnStock = b?.returnStock === true;
     if (!Number.isSafeInteger(orderId) || orderId < 1 ||
-        !Number.isSafeInteger(refundAmount) || refundAmount < 1) {
-      return json({ success: false, message: "Nominal refund harus berupa angka rupiah bulat lebih dari 0." }, 400);
+        !Number.isSafeInteger(refundAmount) || refundAmount < 1 || refundAmount > 1000000000000) {
+      return json({ success: false, message: "Nominal pengurang pendapatan harus berupa angka rupiah bulat lebih dari 0." }, 400);
     }
     const order = await env.DB.prepare(`
-      SELECT id, order_number, total_amount, order_status, refund_amount, refund_status,
-             COALESCE(stock_returned,0) AS stock_returned, COALESCE(stock_deducted,0) AS stock_deducted, deleted_at
+      SELECT id, order_number, total_amount, order_status, refund_amount,
+             COALESCE(stock_returned,0) AS stock_returned,
+             COALESCE(stock_deducted,0) AS stock_deducted, deleted_at
       FROM orders WHERE id = ?
     `).bind(orderId).first();
     if (!order || order.deleted_at) return json({ success: false, message: "Pesanan tidak ditemukan." }, 404);
@@ -816,10 +918,8 @@ async function api(request, env, path) {
     if (!["shipped", "delivered", "completed"].includes(status)) {
       return json({ success: false, message: "Refund hanya dapat dicatat untuk pesanan yang sudah dikirim atau selesai." }, 409);
     }
-    const previousRefund = Number(order.refund_amount || 0);
-    const total = Number(order.total_amount || 0);
-    if (refundAmount < previousRefund || refundAmount > total) {
-      return json({ success: false, message: `Total refund harus antara ${previousRefund} dan ${total}. Isi nominal refund kumulatif, bukan penambahan nominal baru.` }, 400);
+    if (Number(order.refund_amount || 0) > 0) {
+      return json({ success: false, message: "Refund pesanan ini sudah pernah dicatat. Nominal tidak dapat dikurangi atau dicatat dua kali." }, 409);
     }
     if (returnStock && Number(order.stock_returned || 0) === 1) {
       return json({ success: false, message: "Stok pesanan ini sudah pernah dikembalikan." }, 409);
@@ -833,13 +933,16 @@ async function api(request, env, path) {
     `).bind(orderId).all();
     const stockItems = items.results || [];
     if (returnStock && !stockItems.length) return json({ success: false, message: "Rincian produk tidak ditemukan. Stok tidak diubah." }, 409);
-    const nextRefundStatus = refundAmount >= total ? "full" : "partial";
+
     const statements = [
       env.DB.prepare(`
-        UPDATE orders SET refund_amount = ?, refund_status = ?, stock_returned = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(stock_returned,0) END,
+        UPDATE orders SET refund_amount = ?, refund_status = 'full', refund_processed_at = CURRENT_TIMESTAMP,
+          stock_returned = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(stock_returned,0) END,
           updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND COALESCE(refund_amount,0) = ? AND COALESCE(stock_returned,0) = ?
-      `).bind(refundAmount, nextRefundStatus, returnStock ? 1 : 0, orderId, previousRefund, Number(order.stock_returned || 0))
+        WHERE id = ? AND COALESCE(refund_amount,0) = 0 AND COALESCE(stock_returned,0) = ?
+          AND LOWER(COALESCE(order_status,'')) IN ('shipped','delivered','completed')
+          AND cancelled_at IS NULL
+      `).bind(refundAmount, returnStock ? 1 : 0, orderId, Number(order.stock_returned || 0))
     ];
     if (returnStock) {
       statements.push(env.DB.prepare(`
@@ -861,15 +964,15 @@ async function api(request, env, path) {
     statements.push(env.DB.prepare(`
       INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
       SELECT ?, 'refund', 'order', ?, ?
-      WHERE EXISTS (SELECT 1 FROM orders WHERE id = ? AND refund_amount = ? AND refund_status = ?)
-    `).bind(user.id, orderId, `Refund pesanan ${order.order_number}: Rp${refundAmount}; stok ${returnStock ? "dikembalikan" : "tidak dikembalikan"}`, orderId, refundAmount, nextRefundStatus));
+      WHERE EXISTS (SELECT 1 FROM orders WHERE id = ? AND refund_amount = ? AND refund_status = 'full' AND refund_processed_at IS NOT NULL)
+    `).bind(user.id, orderId, `Refund pesanan ${order.order_number}: pengurang pendapatan Rp${refundAmount}; stok ${returnStock ? "dikembalikan" : "tidak dikembalikan"}`, orderId, refundAmount));
     await env.DB.batch(statements);
-    const current = await env.DB.prepare("SELECT refund_amount, refund_status, stock_returned FROM orders WHERE id = ?").bind(orderId).first();
-    if (Number(current?.refund_amount || 0) !== refundAmount || String(current?.refund_status || "") !== nextRefundStatus ||
-        (returnStock && Number(current?.stock_returned || 0) !== 1)) {
-      return json({ success: false, message: "Data pesanan berubah bersamaan. Muat ulang lalu coba lagi." }, 409);
+    const current = await env.DB.prepare("SELECT refund_amount, refund_status, refund_processed_at, stock_returned FROM orders WHERE id = ?").bind(orderId).first();
+    if (Number(current?.refund_amount || 0) !== refundAmount || String(current?.refund_status || "") !== "full" ||
+        !current?.refund_processed_at || (returnStock && Number(current?.stock_returned || 0) !== 1)) {
+      return json({ success: false, message: "Data pesanan berubah bersamaan. Muat ulang lalu periksa pesanan." }, 409);
     }
-    return json({ success: true, message: `Refund tersimpan. ${returnStock ? "Stok dikembalikan satu kali." : "Stok tidak diubah."}`, refundAmount, refundStatus: nextRefundStatus, stockReturned: Number(current.stock_returned || 0) === 1 });
+    return json({ success: true, message: `Pengurang refund tersimpan. ${returnStock ? "Stok dikembalikan satu kali." : "Stok tidak diubah."}`, refundAmount, refundStatus: "full", stockReturned: Number(current.stock_returned || 0) === 1 });
   }
 
   const orderStatusMatch = path.match(/^\/api\/orders\/(\d+)\/status$/);
@@ -938,7 +1041,7 @@ async function api(request, env, path) {
       `).bind(order.order_number, `Stok keluar saat pesanan ${order.order_number} mulai dikemas`, orderId, stockRows.length));
     } else if (restoreNow) {
       statements.push(env.DB.prepare(`
-        UPDATE orders SET order_status = 'cancelled', stock_deducted = 0, updated_at = CURRENT_TIMESTAMP
+        UPDATE orders SET order_status = 'cancelled', cancelled_at = COALESCE(cancelled_at, CURRENT_TIMESTAMP), stock_deducted = 0, updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND LOWER(COALESCE(order_status,'new')) = ? AND COALESCE(stock_deducted,0) = 1
       `).bind(orderId, oldStatus));
       statements.push(env.DB.prepare(`
@@ -951,7 +1054,7 @@ async function api(request, env, path) {
         WHERE oi.order_id = ? AND changes() = ? GROUP BY oi.product_id
       `).bind(order.order_number, `Stok dikembalikan karena pesanan ${order.order_number} dibatalkan`, orderId, stockRows.length));
     } else {
-      statements.push(env.DB.prepare(`UPDATE orders SET order_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND LOWER(COALESCE(order_status,'new')) = ?`).bind(nextStatus, orderId, oldStatus));
+      statements.push(env.DB.prepare(`UPDATE orders SET order_status = ?, cancelled_at = CASE WHEN ? = 'cancelled' THEN COALESCE(cancelled_at, CURRENT_TIMESTAMP) ELSE cancelled_at END, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND LOWER(COALESCE(order_status,'new')) = ?`).bind(nextStatus, nextStatus, orderId, oldStatus));
     }
     const expectedPreviousChanges = (deductNow || restoreNow) ? stockRows.length : 1;
     statements.push(env.DB.prepare(`
@@ -1101,27 +1204,13 @@ async function api(request, env, path) {
     if (!env.REPORT_SCRIPT_URL || !env.REPORT_SCRIPT_TOKEN)
       return json({ success: false, message: "Integrasi Google Sheets belum dikonfigurasi di Cloudflare Worker." }, 503);
 
-    const result = await env.DB.prepare(`SELECT o.order_number, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.created_at, o.platform, o.total_amount, o.payment_method, o.order_status, o.refund_amount, o.refund_status, o.stock_returned, sh.tracking_number, oi.id AS item_id, oi.product_id, oi.product_name, oi.quantity, oi.subtotal
-      FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.deleted_at IS NULL AND (COALESCE(o.stock_deducted,0) = 1 OR LOWER(COALESCE(o.order_status,'')) IN ('packed','shipped','delivered','completed','partially_refunded','refunded')) AND LOWER(COALESCE(o.order_status,'')) NOT IN ('cancelled')
-        AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
-      ORDER BY o.order_date ASC, o.order_number ASC, oi.id ASC`).bind(from, to).all();
-    const rows = result.results || [];
-    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue, COALESCE(SUM(COALESCE(refund_amount,0)),0) AS refunds FROM orders
-      WHERE deleted_at IS NULL AND (COALESCE(stock_deducted,0) = 1 OR LOWER(COALESCE(order_status,'')) IN ('packed','shipped','delivered','completed')) AND LOWER(COALESCE(order_status,'')) != 'cancelled'
-        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?`).bind(from, to).first();
-
+    const report = await buildReportData(env, from, to);
     let response;
     try {
       response = await fetch(env.REPORT_SCRIPT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: env.REPORT_SCRIPT_TOKEN,
-          period, from, to,
-          summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0), refunds: Number(summary?.refunds || 0), netRevenue: Number(summary?.revenue || 0) - Number(summary?.refunds || 0) },
-          rows
-        })
+        body: JSON.stringify({ token: env.REPORT_SCRIPT_TOKEN, period, from, to, summary: report.summary, rows: report.rows })
       });
     } catch (error) {
       console.error("Google Sheets request failed:", error);
@@ -1131,32 +1220,16 @@ async function api(request, env, path) {
     try { data = await response.json(); }
     catch { return json({ success: false, message: "Google Apps Script mengirim respons yang tidak valid." }, 502); }
     if (!response.ok || data.success !== true)
-      return json({ success: false, message: data.message || "Gagal menyimpan laporan ke Google Drive." }, 502);
-    return json({ success: true, message: "Laporan berhasil diperbarui di Google Drive.", spreadsheetUrl: data.spreadsheetUrl || "" });
+      return json({ success: false, message: data.message || "Gagal menyimpan laporan ke Google Sheets." }, 502);
+    return json({ success: true, message: "Laporan berhasil diperbarui di Google Sheets.", spreadsheetUrl: data.spreadsheetUrl || "" });
   }
 
   if (method === "GET" && path === "/api/reports") {
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
       return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
-    const result = await env.DB.prepare(`SELECT o.order_number, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.created_at, o.platform, o.total_amount, o.payment_method, o.order_status, o.refund_amount, o.refund_status, o.stock_returned, sh.tracking_number, oi.sku, oi.product_name, oi.variant, oi.quantity, oi.unit_price, oi.subtotal, oi.product_id,
-      COALESCE(p.stock, 0) + COALESCE((
-        SELECT SUM(CASE WHEN sm.movement_type = 'out' THEN sm.quantity WHEN sm.movement_type = 'in' THEN -sm.quantity ELSE 0 END)
-        FROM stock_movements sm
-        WHERE sm.product_id = oi.product_id
-          AND sm.created_at >= o.created_at
-          AND COALESCE(sm.reference, '') <> o.order_number
-      ), 0) AS stock_after
-      FROM orders o
-      LEFT JOIN order_items oi ON oi.order_id = o.id
-      LEFT JOIN products p ON p.id = oi.product_id
-      LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.deleted_at IS NULL AND (COALESCE(o.stock_deducted,0) = 1 OR LOWER(COALESCE(o.order_status,'')) IN ('packed','shipped','delivered','completed','partially_refunded','refunded')) AND LOWER(COALESCE(o.order_status,'')) NOT IN ('cancelled')
-        AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
-      ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
-    const rows = result.results || [];
-    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue, COALESCE(SUM(COALESCE(refund_amount,0)),0) AS refunds FROM orders WHERE deleted_at IS NULL AND (COALESCE(stock_deducted,0) = 1 OR LOWER(COALESCE(order_status,'')) IN ('packed','shipped','delivered','completed')) AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
-    return json({ success: true, from, to, summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0), refunds: Number(summary?.refunds || 0), netRevenue: Number(summary?.revenue || 0) - Number(summary?.refunds || 0) }, rows });
+    const report = await buildReportData(env, from, to);
+    return json({ success: true, from, to, summary: report.summary, rows: report.rows });
   }
 
   if (method === "GET" && path === "/api/stock-movements") {
@@ -1219,28 +1292,28 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#111116">
+<meta name="theme-color" content="#000000">
 <title>Capstify-Admin Z</title>
 <style>
-:root{color-scheme:dark;--bg:#17191F;--panel:#22252D;--line:#383D49;--muted:#AEB4C0;--text:#F4F4F5;--accent:#A78BFA;--accent2:#302744;--danger:#FF7777}
+:root{color-scheme:dark;--bg:#000000;--panel:#2B1245;--panel-alt:#421B68;--line:#68418A;--muted:#D0C0DF;--text:#FFFFFF;--accent:#A855F7;--accent2:#55218A;--danger:#FF7777}
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(circle at 10% 0%,#25212f 0,#17191F 42%);color:var(--text);font-family:Arial,sans-serif}
+body{margin:0;background:#000000;color:var(--text);font-family:Arial,sans-serif}
 .hidden{display:none!important}
 button,input,select,textarea{font:inherit}
 button{cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
 .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-.auth-card{width:100%;max-width:420px;background:var(--panel);border:2px solid #41495b;border-radius:24px;padding:28px;box-shadow:7px 7px 0 #050609}
-.logo,.brand-icon{background:#302744;border:2px solid #A78BFA;border-radius:16px;display:grid;place-items:center}
+.auth-card{width:100%;max-width:420px;background:var(--panel);border:2px solid #68418A;border-radius:24px;padding:28px;box-shadow:7px 7px 0 #050609}
+.logo,.brand-icon{background:#55218A;border:2px solid #C084FC;border-radius:16px;display:grid;place-items:center}
 .logo{width:50px;height:50px;font-size:25px;margin-bottom:22px}
 h1{font-size:23px;margin:0 0 9px}
 .sub{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 24px}
 label{display:block;font-size:12px;color:#c4c2ce;margin:15px 0 8px}
-input,select,textarea{width:100%;padding:13px;background:#191C23;border:1px solid #383D49;border-radius:10px;color:white;outline:none}
-input:focus,select:focus,textarea:focus{border-color:var(--accent)}
-.primary{padding:12px 16px;border:2px solid #C4B5FD;border-radius:13px;background:var(--accent);color:#10150a;font-weight:900;box-shadow:3px 3px 0 #050609}
+input,select,textarea{width:100%;padding:13px;background:#12091B;border:1px solid #68418A;border-radius:10px;color:white;outline:none}
+input:focus,select:focus,textarea:focus{border-color:#C084FC}
+.primary{padding:12px 16px;border:2px solid #E9D5FF;border-radius:13px;background:var(--accent);color:#FFFFFF;font-weight:900;box-shadow:3px 3px 0 #050609}
 .full{width:100%;margin-top:22px}
-.secondary,.logout{border:1px solid #393944;background:#292D37;color:#E4E4E7;padding:10px 13px;border-radius:9px;font-size:12px}
+.secondary,.logout{border:1px solid #393944;background:#421B68;color:#FFFFFF;padding:10px 13px;border-radius:9px;font-size:12px}
 .message{font-size:13px;line-height:1.5;margin-top:15px;color:var(--danger);min-height:18px}
 .app{display:block;min-height:100vh}
 .sidebar{display:none}
@@ -1251,15 +1324,15 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 .nav{width:100%;display:flex;gap:10px;text-align:left;padding:13px 12px;margin:3px 0;border:0;border-radius:10px;background:transparent;color:#aaa9b6;font-size:13px}
 .nav.active{background:var(--accent2);color:#E9D5FF}
 .main{min-width:0;padding:28px;max-width:1600px;margin:0 auto}
-.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px;padding:16px 18px;background:#20232B;border:1px solid #383D49;border-radius:20px;box-shadow:5px 5px 0 #050609}
+.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px;padding:16px 18px;background:#2B1245;border:1px solid #68418A;border-radius:20px;box-shadow:5px 5px 0 #050609}
 .header h1{font-size:23px}.header p{font-size:12px;color:var(--muted);margin:7px 0 0}
-.user-area{display:flex;align-items:center;gap:12px;position:relative}.user-name{font-size:12px;color:#dedbe7}.menu-trigger{width:44px;height:44px;border:2px solid #A78BFA;border-radius:14px;background:#302744;color:#E9D5FF;font-size:22px;font-weight:bold;box-shadow:3px 3px 0 #050609}.menu-popup{position:absolute;right:0;top:54px;width:230px;padding:10px;background:#22252D;border:1px solid #464B58;border-radius:17px;box-shadow:6px 6px 0 #050609;z-index:10}.menu-popup .nav{margin:3px 0;border:1px solid transparent;border-radius:12px;color:#f3f5fa}.menu-popup .nav:hover,.menu-popup .nav.active{background:#302744;border-color:#A78BFA;color:#E9D5FF}
+.user-area{display:flex;align-items:center;gap:12px;position:relative}.user-name{font-size:12px;color:#dedbe7}.menu-trigger{width:44px;height:44px;border:2px solid #A78BFA;border-radius:14px;background:#55218A;color:#F3E8FF;font-size:22px;font-weight:bold;box-shadow:3px 3px 0 #050609}.menu-popup{position:absolute;right:0;top:54px;width:230px;padding:10px;background:#2B1245;border:1px solid #8050A8;border-radius:17px;box-shadow:6px 6px 0 #050609;z-index:10}.menu-popup .nav{margin:3px 0;border:1px solid transparent;border-radius:12px;color:#f3f5fa}.menu-popup .nav:hover,.menu-popup .nav.active{background:#55218A;border-color:#C084FC;color:#E9D5FF}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
-.stat,.panel{background:var(--panel);border:2px solid #343c4c;border-radius:19px;padding:18px;box-shadow:4px 4px 0 #050609}
+.stat,.panel{background:var(--panel);border:2px solid #68418A;border-radius:19px;padding:18px;box-shadow:4px 4px 0 #050609}
 .stat-icon{font-size:21px;margin-bottom:15px}.stat-label{font-size:12px;color:#aaa8b6}
 .stat-value{font-size:25px;font-weight:bold;margin-top:9px;overflow-wrap:anywhere}
 .stat-note{font-size:10px;color:#858392;margin-top:8px}
-.revenue{margin-top:15px;background:#211B2D;border:2px solid #8B5CF6;border-radius:19px;padding:19px;box-shadow:4px 4px 0 #050609}
+.revenue{margin-top:15px;background:#421B68;border:2px solid #C084FC;border-radius:19px;padding:19px;box-shadow:4px 4px 0 #050609}
 .revenue-label{font-size:12px;color:#aaa8b6}.revenue-value{font-size:24px;font-weight:bold;margin-top:10px}
 .bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:15px}
 .panel h3{font-size:13px;margin:0 0 12px}.panel p{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
@@ -1271,14 +1344,14 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 table{width:100%;border-collapse:collapse;min-width:650px}
 th,td{text-align:left;padding:14px;border-bottom:1px solid var(--line);font-size:12px}
 th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
-.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #454452;border-radius:7px;background:#282731;color:#ddd;font-size:11px;margin-right:4px}
+.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #454452;border-radius:7px;background:#421B68;color:#FFFFFF;font-size:11px;margin-right:4px}
 .action.delete{color:var(--danger)}.empty{text-align:center;color:var(--muted);padding:35px}
 .modal-bg{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
-.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#22252D;border:1px solid #464B58;border-radius:22px;padding:23px;box-shadow:7px 7px 0 #050609}
+.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#2B1245;border:1px solid #8050A8;border-radius:22px;padding:23px;box-shadow:7px 7px 0 #050609}
 .modal h2{font-size:18px;margin:0 0 17px}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
 .notice{font-size:12px;margin-top:12px;color:var(--danger);line-height:1.5;min-height:18px}
-.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:20;background:#302744;border:1px solid #6D5A91;padding:12px 17px;border-radius:12px;font-size:13px;box-shadow:0 8px 30px #0008;max-width:90vw}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:20;background:#55218A;border:1px solid #C084FC;padding:12px 17px;border-radius:12px;font-size:13px;box-shadow:0 8px 30px #0008;max-width:90vw}
 @media(max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){
  .app{display:block}.main{padding:16px 12px}.menu-popup{width:min(230px,calc(100vw - 28px))}
@@ -1326,7 +1399,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     <div class="stat"><div class="stat-icon">📦</div><div class="stat-label">Total Stok</div><div id="totalStock" class="stat-value">—</div><div class="stat-note">Akumulasi stok produk</div></div>
     <div class="stat"><div class="stat-icon">🚚</div><div class="stat-label">Pesanan Diproses</div><div id="pendingShipments" class="stat-value">—</div><div class="stat-note">Belum selesai / dibatalkan</div></div>
    </div>
-   <div class="revenue"><div class="revenue-label">Omzet Hari Ini</div><div id="revenueToday" class="revenue-value">Rp0</div></div>
+   <div class="revenue"><div class="revenue-label">Pendapatan Bersih Hari Ini</div><div id="revenueToday" class="revenue-value">Rp0</div></div>
    <div class="bottom-grid">
     <div class="panel"><h3>Status Sistem</h3><p><span class="status">● Database terhubung</span><br><br>Data tersimpan di Cloudflare D1. Gunakan menu Produk untuk mengelola katalog dan stok.</p></div>
     <div class="panel"><h3>Catatan Operasional</h3><p>Pastikan nama produk sudah benar sebelum mencatat pesanan. Perubahan stok akan masuk ke riwayat pergerakan stok.</p></div>
@@ -1367,9 +1440,9 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
    <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Unduh laporan berdasarkan periode.</p></div></div>
    <div class="panel">
     <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
-    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="pdf">PDF (.pdf)</option><option value="google_sheets">Google Sheets (Drive)</option></select></div></div>
-    <div class="form-grid" style="margin-top:14px"><button id="saveReportDrive" class="secondary" type="button">☁ Simpan ke Google Sheets</button><button id="downloadReport" class="primary" type="button">⬇ Proses Rekap</button></div>
-    <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
+    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="pdf">PDF (.pdf)</option><option value="xlsx">Excel Spreadsheet (.xlsx)</option><option value="csv">CSV (.csv)</option></select></div></div>
+    <div class="form-grid" style="margin-top:14px"><button id="saveReportDrive" class="secondary" type="button">☁ Simpan salinan di Google Sheets</button><button id="downloadReport" class="primary" type="button">⬇ Download Laporan</button></div>
+    <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><p class="muted" style="margin-top:8px">Spreadsheet diunduh langsung sebagai CSV dan dapat dibuka di Excel atau Google Sheets. Tidak perlu membuka Google Drive.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
    </div>
   </section>
  </main>
@@ -1436,6 +1509,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
 
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 (() => {
   "use strict";
@@ -1850,17 +1924,17 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
       $("ordersNext").disabled=ordersPage>=ordersTotalPages;
       $("ordersPagination").style.display=ordersTotalPages>1?"flex":"none";
       if(!rows.length){$("ordersBody").innerHTML='<tr><td colspan="8" class="empty">Belum ada pesanan. Tekan Catat Pesanan untuk mulai.</td></tr>';return;}
-      $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dikirim",delivered:"Selesai",completed:"Selesai",partially_refunded:"Refund Sebagian",refunded:"Refund Penuh",cancelled:"Dibatalkan"}[status]||status; const refundTag=Number(o.refund_amount||0)>0?" · Refund "+money(o.refund_amount):""; const method=String(o.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD"; const date=formatOrderDate(o.order_date,o.created_at); const actions=status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Mulai Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-pack="\${Number(o.id)}">Mulai Dikemas</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="packed"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button><button class="action" data-refund="\${Number(o.id)}">Refund</button>\`:["delivered","completed"].includes(status)?\`<button class="action" data-refund="\${Number(o.id)}">Refund</button>\`:""; const badge=status==="cancelled"?"color:#ff7777":status==="delivered"||status==="completed"?"color:#86efac":status==="packed"||status==="shipped"?"color:#c4b5fd":"color:#fcd34d"; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td><strong>\${method}</strong></td><td>\${escapeHtml(o.tracking_number||"—")}</td><td>\${money(o.total_amount)}</td><td><strong style="\${badge}">\${label}\${refundTag}</strong></td><td>\${actions}<button class="action delete" data-trash="\${Number(o.id)}">Hapus</button></td></tr>\`;}).join("");
+      $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dikirim",delivered:"Selesai",completed:"Selesai",partially_refunded:"Refund Sebagian",refunded:"Refund Penuh",cancelled:"Dibatalkan"}[status]||status; const refundTag=Number(o.refund_amount||0)>0?" · Refund tercatat "+money(o.refund_amount):""; const method=String(o.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD"; const date=formatOrderDate(o.order_date,o.created_at); const actions=status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Mulai Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-pack="\${Number(o.id)}">Mulai Dikemas</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="packed"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?(\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`+(Number(o.refund_amount||0)===0?\`<button class="action" data-refund="\${Number(o.id)}">Catat Refund</button>\`:"")):["delivered","completed"].includes(status)?(Number(o.refund_amount||0)===0?\`<button class="action" data-refund="\${Number(o.id)}">Catat Refund</button>\`:""):""; const badge=status==="cancelled"?"color:#ff7777":status==="delivered"||status==="completed"?"color:#86efac":status==="packed"||status==="shipped"?"color:#c4b5fd":"color:#fcd34d"; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td><strong>\${method}</strong></td><td>\${escapeHtml(o.tracking_number||"—")}</td><td>\${money(o.total_amount)}</td><td><strong style="\${badge}">\${label}\${refundTag}</strong></td><td>\${actions}<button class="action delete" data-trash="\${Number(o.id)}">Hapus</button></td></tr>\`;}).join("");
       $("ordersBody").querySelectorAll("[data-process]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.process),"processing","Mulai proses pesanan ini? Stok belum berkurang.")));
       $("ordersBody").querySelectorAll("[data-pack]").forEach(b=>b.addEventListener("click",()=>openShippingModal(Number(b.dataset.pack))));
       $("ordersBody").querySelectorAll("[data-ship]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.ship),"shipped","Tandai pesanan sudah dikirim?")));
       $("ordersBody").querySelectorAll("[data-done]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.done),"delivered","Tandai pesanan sudah selesai?")));
       $("ordersBody").querySelectorAll("[data-refund]").forEach(b=>b.addEventListener("click",async()=>{
-        const id=Number(b.dataset.refund),raw=prompt("Masukkan TOTAL refund kumulatif dalam rupiah (bukan nominal tambahan):");
-        if(raw===null)return; const amount=Number(String(raw).replace(/[^\d]/g,""));
-        if(!Number.isSafeInteger(amount)||amount<=0){showToast("Nominal refund tidak valid.");return;}
-        const returnStock=confirm("Barang sudah diterima kembali DAN layak dijual? OK = kembalikan stok satu kali; Cancel = jangan ubah stok.");
-        if(!confirm("Simpan total refund Rp"+number(amount)+"?"))return;
+        const id=Number(b.dataset.refund),raw=prompt("Masukkan nominal pengurang pendapatan untuk refund (gabungkan biaya ongkir/kerugian jika ada). Nominal dicatat satu kali:");
+        if(raw===null)return; const amount=Number(String(raw).replace(/[^\\d]/g,""));
+        if(!Number.isSafeInteger(amount)||amount<=0||amount>1000000000000){showToast("Nominal pengurang refund tidak valid.");return;}
+        const returnStock=confirm("Apakah barang sudah benar-benar diterima kembali dan layak dijual? OK = kembalikan stok satu kali; Cancel = stok tidak berubah.");
+        if(!confirm("Simpan pengurang pendapatan Rp"+number(amount)+"? Refund hanya dapat dicatat satu kali."))return;
         try{const r=await apiFetch("/api/orders/"+id+"/refund",{method:"POST",body:{refundAmount:amount,returnStock}});showToast(r.message);await loadOrders(ordersPage);await loadDashboard();await loadProducts();await loadStockMovements();}catch(e){showToast(e.message);}
       }));
 
@@ -1932,33 +2006,21 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   function downloadBlob(blob, filename){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
-  function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan",partially_refunded:"Refund Sebagian",refunded:"Refund Penuh"})[String(status||"new").toLowerCase()]||String(status||"—");}
-  function reportTableRows(rows){return rows.map((x,i)=>[i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",x.product_name||"-",Number(x.quantity||0),Number(x.subtotal||0),reportStatusLabel(x.order_status)]);}
+  function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan",partially_refunded:"Refund",refunded:"Refund"})[String(status||"new").toLowerCase()]||String(status||"—");}
+  function reportTableRows(rows){return rows.map((x,i)=>{
+    const adjustment=x.row_type==="adjustment";
+    const label=adjustment?(x.adjustment_type==="cancelled"?"Pembatalan":"Refund"):[x.product_name||"—",x.variant||""].filter(Boolean).join(" - ");
+    const status=adjustment?(x.adjustment_type==="cancelled"?"Dibatalkan":"Refund dicatat"):reportStatusLabel(x.order_status);
+    return [i+1,formatOrderDate(x.order_date,x.created_at,true),x.order_number||"—",x.platform||"-",String(x.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD",label,adjustment?"":Number(x.quantity||0),adjustment?"":Number(x.subtotal||0),adjustment?Number(x.adjustment_amount||0):"",status];
+  });}
   function reportDocumentRows(rows){return reportTableRows(rows);}
-
-  function buildReportVisual(range,data){
-    const wrap=document.createElement("div");
-    wrap.style.cssText="position:fixed;left:-20000px;top:0;width:1400px;padding:18px;background:#fff;color:#1f2937;font-family:Arial,sans-serif;box-sizing:border-box";
-    const rows=reportDocumentRows(data.rows||[]);
-    const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Stok Awal","Stok Akhir","Harga Satuan","Total","Status"];
-    const esc=v=>escapeHtml(String(v??"—"));
-    const colWidths=[5,11,15,10,12,22,7,12,6];
-    wrap.innerHTML=\`<div style="width:100%;padding:16px;background:#fff;border:1px solid #e5e7eb;box-sizing:border-box">
-      <div style="font-size:14px;font-weight:700;letter-spacing:2px;color:#64748b">CAPSTIFY</div>
-      <h1 style="font-size:22px;margin:7px 0;color:#111827">\${reportTitle()}</h1>
-      <div style="font-size:14px;color:#64748b">Periode: \${esc(range.from)} sampai \${esc(range.to)}</div>
-      <div style="display:flex;gap:28px;margin:14px 0;padding:10px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb">
-       <div><div style="font-size:12px;color:#64748b">JUMLAH PESANAN</div><strong style="font-size:24px">\${number(data.summary.orderCount)}</strong></div>
-       <div><div style="font-size:12px;color:#64748b">TOTAL OMZET</div><strong style="font-size:24px">\${money(data.summary.revenue)}</strong></div>
-      </div>
-      <table style="display:table;width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;border-spacing:0;font-size:12px">
-       <colgroup>\${colWidths.map(w=>\`<col style="width:\${w}%">\`).join("")}</colgroup>
-       <thead><tr>\${headers.map(h=>\`<th style="box-sizing:border-box;padding:10px 5px;text-align:center;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;word-break:break-word;background:#6d28d9;border:1px solid #5b21b6;color:#ffffff;font-size:12px;line-height:1.25;font-weight:700">\${h}</th>\`).join("")}</tr></thead>
-       <tbody>\${rows.map((r,i)=>\`<tr>\${r.map((v,j)=>\`<td style="box-sizing:border-box;width:\${colWidths[j]}%;padding:9px 5px;text-align:center!important;text-align-last:center;vertical-align:middle;border:1px solid #e5e7eb;color:#374151;background:\${i%2===0?"#ffffff":"#f9f7ff"};white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:11px">\${esc(j===0||j===6?number(v):j===7?money(v):v)}</td>\`).join("")}</tr>\`).join("")}</tbody>
-      </table>
-      <div style="font-size:11px;color:#9ca3af;margin-top:18px;text-align:center">Rekap Penjualan Capstify</div>
-     </div>\`;
-    document.body.appendChild(wrap);return wrap;
+  function csvValue(value){let text=String(value??"");if("=+@-".includes(text[0])||text.charCodeAt(0)===9||text.charCodeAt(0)===13)text="'"+text;return '"'+text.replace(/"/g,'""')+'"';}
+  function buildReportCsv(data){
+    const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk / Keterangan","Qty","Total Produk","Refund / Pembatalan","Status"];
+    const detail=reportDocumentRows(data.rows||[]).map(row=>row.map((v,i)=>i===7&&v!==""?money(v):i===8&&v!==""?"-"+money(v):v));
+    const summary=data.summary||{};
+    const lines=[headers,...detail,[],["RINGKASAN"],["Jumlah Pesanan",number(summary.orderCount)],["Omzet Kotor",money(summary.revenue)],["Refund / Pembatalan","-"+money(summary.refunds)],["Pendapatan Bersih",money(summary.netRevenue)]];
+    return "\\uFEFF"+lines.map(row=>row.map(csvValue).join(",")).join("\\r\\n");
   }
 
   $("saveReportDrive").addEventListener("click", async () => {
@@ -1985,65 +2047,51 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   $("downloadReport").addEventListener("click",async()=>{
     const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
     try{
-      if(format==="google_sheets"){
-        const result=await apiFetch("/api/reports/google-sheets",{
-          method:"POST",
-          body:{from:range.from,to:range.to,period:$("reportPeriod").value}
-        });
-        $("reportSummary").textContent=result.message;
-        if(result.spreadsheetUrl)window.open(result.spreadsheetUrl,"_blank","noopener");
-        showToast(result.message);
-        return;
-      }
       const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
-      $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (pesanan dikemas, dikirim, dan selesai): \${money(d.summary.revenue)}\`;
+      const summary=d.summary||{};
+      $("reportSummary").textContent=\`Pesanan dibuat: \${number(summary.orderCount)} · Omzet kotor: \${money(summary.revenue)} · Refund / Pembatalan: \${money(summary.refunds)} · Pendapatan bersih: \${money(summary.netRevenue)}\`;
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
-      const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Qty","Total Harga","Status"];
-      const table=reportTableRows(d.rows||[]);
-      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Qty","Total Harga","Status"];
+      const documentHeaders=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk / Keterangan","Qty","Total Produk","Refund / Pembatalan","Status"];
       const documentTable=reportDocumentRows(d.rows||[]);
-
-      if(format==="pdf"){
+      if(format==="xlsx"){
+        if(!window.XLSX)throw new Error("Library Excel tidak termuat. Periksa koneksi internet atau pilih format CSV.");
+        const excelRows=[documentHeaders,...documentTable.map(row=>row.map((v,i)=>i===8&&v!==""?-Number(v):v)),[],["RINGKASAN"],["Jumlah Pesanan",Number(summary.orderCount||0)],["Omzet Kotor",Number(summary.revenue||0)],["Refund / Pembatalan",-Number(summary.refunds||0)],["Pendapatan Bersih",Number(summary.netRevenue||0)]];
+        const sheet=window.XLSX.utils.aoa_to_sheet(excelRows);
+        sheet["!cols"]=[{wch:7},{wch:13},{wch:22},{wch:16},{wch:17},{wch:30},{wch:8},{wch:17},{wch:22},{wch:18}];
+        for(let r=2;r<=documentTable.length+1;r++){
+          for(const c of [7,8]){const cell=sheet[window.XLSX.utils.encode_cell({r,c})];if(cell)cell.z='"Rp" #,##0;[Red]-"Rp" #,##0';}
+        }
+        const workbook=window.XLSX.utils.book_new();
+        window.XLSX.utils.book_append_sheet(workbook,sheet,"Rekap Penjualan");
+        const bytes=window.XLSX.write(workbook,{bookType:"xlsx",type:"array"});
+        downloadBlob(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),filename+".xlsx");
+        showToast("File Excel berhasil diunduh langsung.");
+      }else if(format==="csv"){
+        const csv=buildReportCsv(d);
+        downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}),filename+".csv");
+        showToast("Spreadsheet CSV berhasil diunduh langsung.");
+      }else if(format==="pdf"){
         if(!window.jspdf?.jsPDF)throw new Error("Library PDF tidak termuat. Periksa koneksi internet lalu coba lagi.");
         const {jsPDF}=window.jspdf;const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
         doc.setFillColor(255,255,255);doc.rect(0,0,297,210,"F");
-        doc.setTextColor(100,116,139);doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("CAPSTIFY",14,14);
-        doc.setTextColor(15,23,42);doc.setFontSize(18);doc.text(reportTitle(),14,24);
-        doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,14,31);
+        doc.setTextColor(100,70,130);doc.setFont("helvetica","bold");doc.setFontSize(9);doc.text("CAPSTIFY",12,12);
+        doc.setTextColor(15,23,42);doc.setFontSize(17);doc.text(reportTitle(),12,21);
+        doc.setFont("helvetica","normal");doc.setFontSize(8);doc.setTextColor(55,65,81);doc.text(\`Periode: \${range.from} sampai \${range.to}\`,12,27);
+        doc.setFontSize(8);doc.text(\`Pesanan: \${number(summary.orderCount)}   Omzet kotor: \${money(summary.revenue)}   Refund / Pembatalan: \${money(summary.refunds)}   Pendapatan bersih: \${money(summary.netRevenue)}\`,12,34);
         doc.autoTable({
-          startY:44,
-          head:[documentHeaders],
-          body:documentTable.map(r=>r.map((v,i)=>i===0||i===6?String(number(v)):i===7?money(v):String(v??"—"))),
-          styles:{font:"helvetica",fontSize:6.2,cellPadding:1.0,halign:"center",valign:"middle",textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:4},
-          headStyles:{fillColor:[109,40,217],textColor:[255,255,255],fontStyle:"bold",halign:"center",valign:"middle",cellPadding:1.1},
-          alternateRowStyles:{fillColor:[249,247,255]},
-          columnStyles:{
-            0:{cellWidth:10,halign:"center"},
-            1:{cellWidth:22,halign:"center"},
-            2:{cellWidth:42,halign:"center"},
-            3:{cellWidth:24,halign:"center"},
-            4:{cellWidth:27,halign:"center"},
-            5:{cellWidth:52,halign:"center"},
-            6:{cellWidth:18,halign:"center"},
-            7:{cellWidth:36,halign:"center"},
-            8:{cellWidth:46,halign:"center"}
-          },
+          startY:41, head:[documentHeaders],
+          body:documentTable.map(r=>r.map((v,i)=>v===""?"":i===0||i===6?String(number(v)):i===7?money(v):i===8?"-"+money(v):String(v??"—"))),
+          styles:{font:"helvetica",fontSize:6.1,cellPadding:1.0,halign:"center",valign:"middle",textColor:[55,65,81],lineColor:[229,231,235],lineWidth:.1,overflow:"linebreak",minCellHeight:4},
+          headStyles:{fillColor:[126,34,206],textColor:[255,255,255],fontStyle:"bold",halign:"center",valign:"middle",cellPadding:1.1},
+          alternateRowStyles:{fillColor:[249,245,255]},
+          columnStyles:{0:{cellWidth:8},1:{cellWidth:20},2:{cellWidth:34},3:{cellWidth:21},4:{cellWidth:23},5:{cellWidth:49},6:{cellWidth:12},7:{cellWidth:32},8:{cellWidth:40},9:{cellWidth:28}},
           margin:{left:10,right:10,bottom:14},
-          didDrawPage:()=>{
-            doc.setFontSize(7);
-            doc.setTextColor(107,114,128);
-            doc.text(\`Rekap Penjualan Capstify · Halaman \${doc.internal.getNumberOfPages()}\`,12,205);
-          }
+          didDrawPage:()=>{doc.setFontSize(7);doc.setTextColor(107,114,128);doc.text(\`Rekap Penjualan Capstify · Halaman \${doc.internal.getNumberOfPages()}\`,12,205);}
         });
-        doc.save(filename+".pdf");
-        showToast("Rekap PDF berhasil diunduh.");
+        doc.save(filename+".pdf");showToast("Rekap PDF berhasil diunduh.");
       }
-    }catch(e){
-      $("reportSummary").textContent=e.message;
-      showToast(e.message);
-    }finally{
-      btn.disabled=false;
-    }
+    }catch(e){$("reportSummary").textContent=e.message;showToast(e.message);}
+    finally{btn.disabled=false;}
   });
 
   initialize();
