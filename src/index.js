@@ -214,7 +214,7 @@ async function dashboardStats(env) {
        WHERE deleted_at IS NULL AND LOWER(COALESCE(order_status,'new'))
        NOT IN ('shipped','delivered','completed','cancelled')) AS pending,
       (SELECT COALESCE(SUM(total_amount),0) FROM orders
-       WHERE deleted_at IS NULL AND COALESCE(stock_deducted,0) = 1 AND LOWER(COALESCE(order_status,'')) != 'cancelled'
+       WHERE deleted_at IS NULL AND (COALESCE(stock_deducted,0) = 1 OR LOWER(COALESCE(order_status,'')) IN ('packed','shipped','delivered','completed')) AND LOWER(COALESCE(order_status,'')) != 'cancelled'
          AND date(created_at, '+7 hours') = date('now', '+7 hours')) AS revenue
   `).first();
 }
@@ -818,8 +818,8 @@ async function api(request, env, path) {
     const recipient = String(shipping?.recipient || "").trim().slice(0, 150);
     const phone = String(shipping?.phone || "").trim().slice(0, 40);
     const address = String(shipping?.address || "").trim().slice(0, 1000);
-    if (nextStatus === "packed" && (!courier || !trackingNumber || !city))
-      return json({ success: false, message: "Lengkapi kurir, nomor resi, dan kota tujuan sebelum pesanan dikemas." }, 400);
+    if (nextStatus === "packed" && (!courier || !trackingNumber))
+      return json({ success: false, message: "Lengkapi kurir dan nomor resi sebelum pesanan dikemas." }, 400);
 
     const items = await env.DB.prepare("SELECT product_id, sku, quantity FROM order_items WHERE order_id = ?").bind(orderId).all();
     const stockMap = new Map();
@@ -893,6 +893,39 @@ async function api(request, env, path) {
       return json({ success: false, message: deductNow ? "Stok tidak mencukupi atau status pesanan berubah. Muat ulang lalu coba lagi." : "Status pesanan baru saja berubah. Muat ulang daftar pesanan." }, 409);
     const message = deductNow ? "Pesanan mulai dikemas. Stok berhasil dipotong." : restoreNow ? "Pesanan dibatalkan dan stok berhasil dikembalikan." : nextStatus === "processing" ? "Pesanan masuk tahap Diproses. Stok belum berkurang." : "Status pesanan diperbarui.";
     return json({ success: true, message });
+  }
+
+  // Website: daftar pesanan dengan paginasi.
+  if (method === "GET" && path === "/api/orders") {
+    const url = new URL(request.url);
+    const requestedPage = Number.parseInt(url.searchParams.get("page") || "1", 10);
+    const requestedLimit = Number.parseInt(url.searchParams.get("limit") || "25", 10);
+    const page = Number.isSafeInteger(requestedPage) ? Math.max(1, requestedPage) : 1;
+    const limit = Number.isSafeInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 25;
+    const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM orders WHERE deleted_at IS NULL").first();
+    const total = Number(count?.total || 0);
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const result = await env.DB.prepare(`
+      SELECT o.id, o.order_number, o.platform, o.total_amount, o.payment_method,
+             o.order_status,
+             COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
+             o.created_at,
+             COALESCE(sh.tracking_number, '') AS tracking_number
+      FROM orders o
+      LEFT JOIN shipments sh ON sh.order_id = o.id
+      WHERE o.deleted_at IS NULL
+      ORDER BY o.id DESC
+      LIMIT ? OFFSET ?
+    `).bind(limit, (safePage - 1) * limit).all();
+    return json({
+      success: true,
+      orders: result.results || [],
+      page: safePage,
+      limit,
+      total,
+      totalPages
+    });
   }
 
   if (method === "GET" && path === "/api/orders/trash") {
@@ -989,7 +1022,7 @@ async function api(request, env, path) {
 
     const result = await env.DB.prepare(`SELECT o.order_number, COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date, o.created_at, o.platform, o.total_amount, o.payment_method, o.order_status, sh.tracking_number, oi.id AS item_id, oi.product_id, oi.product_name, oi.quantity, oi.subtotal
       FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.deleted_at IS NULL AND COALESCE(o.stock_deducted,0) = 1 AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
+      WHERE o.deleted_at IS NULL AND (COALESCE(o.stock_deducted,0) = 1 OR LOWER(COALESCE(o.order_status,'')) IN ('packed','shipped','delivered','completed')) AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
         AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
       ORDER BY o.order_date ASC, o.order_number ASC, oi.id ASC`).bind(from, to).all();
     const rows = result.results || [];
@@ -1037,11 +1070,11 @@ async function api(request, env, path) {
       LEFT JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN products p ON p.id = oi.product_id
       LEFT JOIN shipments sh ON sh.order_id = o.id
-      WHERE o.deleted_at IS NULL AND COALESCE(o.stock_deducted,0) = 1 AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
+      WHERE o.deleted_at IS NULL AND (COALESCE(o.stock_deducted,0) = 1 OR LOWER(COALESCE(o.order_status,'')) IN ('packed','shipped','delivered','completed')) AND LOWER(COALESCE(o.order_status,'')) != 'cancelled'
         AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
       ORDER BY o.created_at DESC, o.id DESC`).bind(from, to).all();
     const rows = result.results || [];
-    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE deleted_at IS NULL AND COALESCE(stock_deducted,0) = 1 AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
+    const summary = await env.DB.prepare(`SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount),0) AS revenue FROM orders WHERE deleted_at IS NULL AND (COALESCE(stock_deducted,0) = 1 OR LOWER(COALESCE(order_status,'')) IN ('packed','shipped','delivered','completed')) AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ? AND LOWER(COALESCE(order_status,'')) != 'cancelled'`).bind(from, to).first();
     return json({ success: true, from, to, summary: { orderCount: Number(summary?.order_count || 0), revenue: Number(summary?.revenue || 0) }, rows });
   }
 
@@ -1253,8 +1286,8 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
    <div class="section-head"><div><h2>Rekap Penjualan</h2><p class="muted">Unduh laporan berdasarkan periode.</p></div></div>
    <div class="panel">
     <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
-    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="pdf">PDF (.pdf)</option></select></div></div>
-    <div class="form-grid" style="margin-top:14px"><button id="saveReportDrive" class="secondary" type="button">☁ Simpan ke Google Drive</button><button id="downloadReport" class="primary" type="button">⬇ Download PDF</button></div>
+    <div class="form-grid"><div><label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date"></div><div><label>Format Unduhan</label><select id="reportFormat"><option value="pdf">PDF (.pdf)</option><option value="google_sheets">Google Sheets (Drive)</option></select></div></div>
+    <div class="form-grid" style="margin-top:14px"><button id="saveReportDrive" class="secondary" type="button">☁ Simpan ke Google Sheets</button><button id="downloadReport" class="primary" type="button">⬇ Proses Rekap</button></div>
     <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p><div id="reportSummary" class="muted" style="margin-top:12px"></div>
    </div>
   </section>
@@ -1317,7 +1350,7 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
  <p class="muted" style="margin-top:12px">Harga diisi sebagai total untuk masing-masing produk. Produk yang diketik manual otomatis masuk ke katalog. Stok baru berkurang saat pesanan mulai Dikemas.</p>
  <div id="orderNotice" class="notice"></div><div class="modal-actions"><button id="cancelOrder" class="secondary" type="button">Batal</button><button id="saveOrder" class="primary" type="submit">Simpan Pesanan</button></div>
  </form></div></div>
-<div id="shippingModal" class="modal-bg hidden"><div class="modal"><h2>Informasi Pengiriman</h2><p class="muted">Lengkapi informasi berikut sebelum pesanan mulai dikemas.</p><form id="shippingForm"><label>Kurir / Logistik</label><input id="shippingCourier" required maxlength="100" placeholder="Contoh: J&T, JNE, SiCepat"><label>Nomor Resi</label><input id="shippingTracking" required maxlength="100"><label>Tujuan / Kota</label><input id="shippingCity" required maxlength="150"><label>Nama Penerima (opsional)</label><input id="shippingRecipient" maxlength="150"><label>Nomor HP (opsional)</label><input id="shippingPhone" maxlength="40"><label>Alamat Lengkap (opsional)</label><textarea id="shippingAddress" rows="3" maxlength="1000"></textarea><div id="shippingNotice" class="notice"></div><div class="modal-actions"><button id="cancelShipping" class="secondary" type="button">Batal</button><button id="saveShipping" class="primary" type="submit">Simpan & Mulai Dikemas</button></div></form></div></div>
+<div id="shippingModal" class="modal-bg hidden"><div class="modal"><h2>Informasi Pengiriman</h2><p class="muted">Lengkapi informasi berikut sebelum pesanan mulai dikemas.</p><form id="shippingForm"><label>Kurir / Logistik</label><input id="shippingCourier" required maxlength="100" placeholder="Contoh: J&T, JNE, SiCepat"><label>Nomor Resi</label><input id="shippingTracking" required maxlength="100"><label>Tujuan / Kota (opsional)</label><input id="shippingCity" maxlength="150"><label>Nama Penerima (opsional)</label><input id="shippingRecipient" maxlength="150"><label>Nomor HP (opsional)</label><input id="shippingPhone" maxlength="40"><label>Alamat Lengkap (opsional)</label><textarea id="shippingAddress" rows="3" maxlength="1000"></textarea><div id="shippingNotice" class="notice"></div><div class="modal-actions"><button id="cancelShipping" class="secondary" type="button">Batal</button><button id="saveShipping" class="primary" type="submit">Simpan & Mulai Dikemas</button></div></form></div></div>
 <div id="toast" class="toast hidden" role="status"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
@@ -1862,8 +1895,18 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
   $("downloadReport").addEventListener("click",async()=>{
     const range=reportDates(),format=$("reportFormat").value,btn=$("downloadReport");btn.disabled=true;$("reportSummary").textContent="Menyiapkan rekap...";
     try{
+      if(format==="google_sheets"){
+        const result=await apiFetch("/api/reports/google-sheets",{
+          method:"POST",
+          body:{from:range.from,to:range.to,period:$("reportPeriod").value}
+        });
+        $("reportSummary").textContent=result.message;
+        if(result.spreadsheetUrl)window.open(result.spreadsheetUrl,"_blank","noopener");
+        showToast(result.message);
+        return;
+      }
       const d=await apiFetch(\`/api/reports?from=\${range.from}&to=\${range.to}\`);
-      $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (pesanan yang sudah dikemas): \${money(d.summary.revenue)}\`;
+      $("reportSummary").textContent=\`Jumlah pesanan: \${number(d.summary.orderCount)} · Omzet (pesanan dikemas, dikirim, dan selesai): \${money(d.summary.revenue)}\`;
       const filename=\`Rekap-Penjualan-Capstify-\${reportPeriodLabel()}-\${range.from}-\${range.to}\`;
       const headers=["No.","Tanggal","No. Pesanan","Platform","Metode Pembayaran","Produk","Qty","Total Harga","Status"];
       const table=reportTableRows(d.rows||[]);
