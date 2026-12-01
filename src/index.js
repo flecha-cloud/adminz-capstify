@@ -1532,12 +1532,12 @@ th{color:var(--muted);font-weight:normal}td{color:#e5e3eb}
     }
     $("productsBody").innerHTML = filtered.map(p => \`
       <tr>
-        <td>${escapeHtml(String(p.sku || "").startsWith("AUTO-") ? "-" : (p.sku || "-"))}</td>
-        <td>${escapeHtml(p.name)}</td>
-        <td>${number(p.stock)}</td>
+        <td>\${escapeHtml(String(p.sku || "").startsWith("AUTO-") ? "-" : (p.sku || "-"))}</td>
+        <td>\${escapeHtml(p.name)}</td>
+        <td>\${number(p.stock)}</td>
         <td>
-          <button class="action" data-edit="${Number(p.id)}" type="button">Edit</button>
-          <button class="action delete" data-delete="${Number(p.id)}" type="button">Hapus</button>
+          <button class="action" data-edit="\${Number(p.id)}" type="button">Edit</button>
+          <button class="action delete" data-delete="\${Number(p.id)}" type="button">Hapus</button>
         </td>
       </tr>\`).join("");
     $("productsBody").querySelectorAll("[data-edit]").forEach(button => {
