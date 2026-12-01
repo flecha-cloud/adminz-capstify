@@ -277,3 +277,131 @@ function markJobFailed_(jobId, err) {
   catch (updateErr) { console.error("Gagal memperbarui status job: " + updateErr); }
   console.error("Capstify backup job " + jobId + " gagal: " + message);
 }
+
+/**
+ * Google Sheets report receiver. Configure REPORT_API_TOKEN in Script Properties
+ * and the same value as REPORT_SCRIPT_TOKEN in Cloudflare Worker secrets.
+ */
+function generateReportApiToken() {
+  const token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
+  PropertiesService.getScriptProperties().setProperty("REPORT_API_TOKEN", token);
+  Logger.log("REPORT_SCRIPT_TOKEN (salin ke Cloudflare Worker secret, jangan dibagikan): " + token);
+}
+
+function doPost(e) {
+  try {
+    const payload = JSON.parse((e && e.postData && e.postData.contents) || "{}");
+    const expected = PropertiesService.getScriptProperties().getProperty("REPORT_API_TOKEN") || "";
+    if (!expected || !payload.token || payload.token !== expected) {
+      return reportJson_({ success: false, message: "Token integrasi tidak valid." });
+    }
+    const period = String(payload.period || "");
+    const from = String(payload.from || "");
+    const to = String(payload.to || "");
+    if (!["daily", "weekly", "monthly"].includes(period) || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+      return reportJson_({ success: false, message: "Periode laporan tidak valid." });
+    }
+    const rows = Array.isArray(payload.rows) ? payload.rows : [];
+    const summary = payload.summary || {};
+    const spreadsheet = getOrCreateReportSpreadsheet_();
+    upsertReportDetails_(spreadsheet, rows);
+    upsertReportPeriod_(spreadsheet, period, from, to, Number(summary.orderCount || 0), Number(summary.revenue || 0), rows);
+    refreshReportDashboard_(spreadsheet);
+    SpreadsheetApp.flush();
+    return reportJson_({ success: true, spreadsheetUrl: spreadsheet.getUrl(), message: "Laporan berhasil diperbarui di Google Drive." });
+  } catch (err) {
+    console.error(err);
+    return reportJson_({ success: false, message: String(err && err.message ? err.message : err).slice(0, 500) });
+  }
+}
+
+function reportJson_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function getOrCreateReportSpreadsheet_() {
+  const props = PropertiesService.getScriptProperties();
+  let id = props.getProperty("REPORT_SPREADSHEET_ID");
+  if (id) {
+    try { return SpreadsheetApp.openById(id); } catch (err) { props.deleteProperty("REPORT_SPREADSHEET_ID"); }
+  }
+  const spreadsheet = SpreadsheetApp.create("Capstify - Laporan Penjualan");
+  props.setProperty("REPORT_SPREADSHEET_ID", spreadsheet.getId());
+  const folderName = "Capstify Laporan";
+  const folders = DriveApp.getFoldersByName(folderName);
+  const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+  DriveApp.getFileById(spreadsheet.getId()).moveTo(folder);
+  const dashboard = spreadsheet.getSheets()[0];
+  dashboard.setName("Dashboard");
+  dashboard.getRange(1, 1, 1, 2).setValues([["CAPSTIFY", "LAPORAN PENJUALAN"]]);
+  dashboard.getRange(1, 1, 1, 2).setFontWeight("bold").setFontSize(16);
+  return spreadsheet;
+}
+
+function upsertReportDetails_(spreadsheet, rows) {
+  const name = "Detail Pesanan";
+  const sheet = spreadsheet.getSheetByName(name) || spreadsheet.insertSheet(name);
+  const headers = ["Tanggal", "Nomor Pesanan", "Platform", "Pembayaran", "Produk", "Jumlah", "Total Harga Produk", "Status", "Nomor Resi", "Kunci Baris"];
+  if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const existing = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues() : [];
+  const index = new Map();
+  existing.forEach((row, i) => index.set(String(row[9] || ""), i + 2));
+  const append = [];
+  rows.forEach(row => {
+    const key = [row.order_number || "", row.item_id || row.product_id || "", row.product_name || ""].join("|");
+    const values = [row.order_date || "", row.order_number || "", row.platform || "", String(row.payment_method || "non_cod").toLowerCase() === "cod" ? "COD" : "NONCOD", row.product_name || "", Number(row.quantity || 0), Number(row.subtotal || 0), row.order_status || "", row.tracking_number || "", key];
+    const target = index.get(key);
+    if (target) sheet.getRange(target, 1, 1, headers.length).setValues([values]);
+    else append.push(values);
+  });
+  if (append.length) sheet.getRange(sheet.getLastRow() + 1, 1, append.length, headers.length).setValues(append);
+  styleReportSheet_(sheet, headers.length);
+}
+
+function upsertReportPeriod_(spreadsheet, period, from, to, orderCount, revenue, rows) {
+  const config = {
+    daily: { name: "Harian", label: "Tanggal" },
+    weekly: { name: "Mingguan", label: "Periode Minggu" },
+    monthly: { name: "Bulanan", label: "Periode Bulan" }
+  }[period];
+  const sheet = spreadsheet.getSheetByName(config.name) || spreadsheet.insertSheet(config.name);
+  const headers = [config.label, "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Total Omzet", "Diperbarui"];
+  if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const key = from + "|" + to;
+  const last = sheet.getLastRow();
+  let targetRow = 0;
+  if (last > 1) {
+    const ranges = sheet.getRange(2, 2, last - 1, 2).getValues();
+    for (let i = 0; i < ranges.length; i++) {
+      if (String(ranges[i][0]) === from && String(ranges[i][1]) === to) { targetRow = i + 2; break; }
+    }
+  }
+  const quantity = rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0);
+  const values = [key, from, to, orderCount, quantity, revenue, new Date()];
+  if (targetRow) sheet.getRange(targetRow, 1, 1, headers.length).setValues([values]);
+  else sheet.getRange(last + 1, 1, 1, headers.length).setValues([values]);
+  styleReportSheet_(sheet, headers.length);
+}
+
+function refreshReportDashboard_(spreadsheet) {
+  const sheet = spreadsheet.getSheetByName("Dashboard") || spreadsheet.insertSheet("Dashboard", 0);
+  sheet.clear();
+  const rows = [
+    ["CAPSTIFY - LAPORAN PENJUALAN", ""],
+    ["Terakhir diperbarui", new Date()],
+    ["Sumber data", "Website Capstify-Admin Z"],
+    ["Arsip detail", "Detail Pesanan"],
+    ["Rekap", "Harian | Mingguan | Bulanan"]
+  ];
+  sheet.getRange(1, 1, rows.length, 2).setValues(rows);
+  sheet.getRange(1, 1, 1, 2).merge().setFontWeight("bold").setFontSize(16);
+  sheet.setColumnWidth(1, 220);
+  sheet.setColumnWidth(2, 360);
+}
+
+function styleReportSheet_(sheet, columnCount) {
+  sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, columnCount).setFontWeight("bold").setBackground("#302744").setFontColor("#FFFFFF");
+  sheet.autoResizeColumns(1, columnCount);
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, columnCount).setVerticalAlignment("middle");
+}
