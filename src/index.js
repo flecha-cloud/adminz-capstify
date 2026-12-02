@@ -2271,68 +2271,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   });}
   function reportDocumentRows(rows){return reportTableRows(rows);}
   function csvValue(value){let text=String(value??"");if("=+@-".includes(text[0])||text.charCodeAt(0)===9||text.charCodeAt(0)===13)text="'"+text;return '"'+text.replace(/"/g,'""')+'"';}
-
   
-function excelEscape(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-function excelCell(value) {
-  const numeric = typeof value === "number" && Number.isFinite(value);
-  return '<Cell><Data ss:Type="' +
-  (numeric ? 'Number' : 'String') +
-  '">' + excelEscape(value) + '</Data></Cell>';
-}
-
-function buildExcelReport(report, range) {
-  const s = report.summary || {};
-
-  const summaryRows = [
-    ["REKAP PENJUALAN CAPSTIFY", reportPeriodLabel()],
-    ["Periode", range.from + " s.d. " + range.to],
-    ["Order Masuk", Number(s.orderCount || 0)],
-    ["Sudah Ada Resi", Number(s.receiptOrders || 0)],
-    ["Diserahkan ke Logistik", Number(s.shippedOrders || 0)],
-    ["Belum Diproses", Number(s.unprocessedOrders || 0)],
-    ["Total Barang Diserahkan", Number(s.shippedQuantity || 0)],
-    ["Total Harga", Number(s.revenue || 0)],
-    ["Refund", Number(s.refunds || 0)],
-    ["Total Bersih", Number(s.netRevenue || 0)]
-  ];
-
-  const headers = [
-    "No.",
-    "Tanggal Order",
-    "Tanggal Resi",
-    "Tanggal Diserahkan ke Logistik",
-    "No. Pesanan",
-    "Platform",
-    "Pembayaran",
-    "Nama Produk",
-    "Jumlah Barang",
-    "Total Harga",
-    "Refund & Pembatalan",
-    "Total Final",
-    "Status",
-    "Nomor Resi"
-  ];
-
-  const details = (report.rows || []).map((x, i) => {
-    const adjustment = x.row_type === "adjustment";
-    const cancelled = x.adjustment_type === "cancelled";
-
-    const product = adjustment
-      ? (cancelled ? "Pembatalan" : "Refund")
-      : [x.product_name || "", x.variant || ""].filter(Boolean).join(" - ");
-
-    const amount = adjustment
-      ? -Math.abs(Number(x.adjustment_amount || 0))
-      : Number(x.subtotal || 0);
 
 function buildExcelSheets(report, range) {
   const s = report.summary || {};
