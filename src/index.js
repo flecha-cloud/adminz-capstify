@@ -272,63 +272,7 @@ async function buildReportChatMetrics(env, from, to) {
 }
 
 async function buildReportData(env, from, to) {
-  const salesResult = await env.DB.prepare(`
-    SELECT 'sale' AS row_type, '' AS adjustment_type, 0 AS adjustment_amount,
-      COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
-      o.created_at, o.order_number, o.platform, o.total_amount, o.payment_method, o.order_status,
-      COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.refund_status,'none') AS refund_status,
-      COALESCE(o.stock_returned,0) AS stock_returned, sh.tracking_number,
-      oi.id AS item_id, oi.product_id, oi.sku, oi.product_name, oi.variant,
-      COALESCE(oi.quantity,0) AS quantity, COALESCE(oi.unit_price,0) AS unit_price,
-      COALESCE(oi.subtotal,0) AS subtotal, '' AS event_date
-    FROM orders o
-    LEFT JOIN order_items oi ON oi.order_id = o.id
-    LEFT JOIN shipments sh ON sh.order_id = o.id
-    WHERE o.deleted_at IS NULL
-      AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
-    ORDER BY COALESCE(o.order_date, date(o.created_at, '+7 hours')) ASC, o.id ASC, oi.id ASC
-  `).bind(from, to).all();
-
-  const adjustmentResult = await env.DB.prepare(`
-    SELECT 'adjustment' AS row_type, 'refund' AS adjustment_type,
-      COALESCE(o.refund_amount,0) AS adjustment_amount,
-      date(o.refund_processed_at, '+7 hours') AS order_date,
-      o.created_at, o.order_number, o.platform, o.total_amount, o.payment_method, o.order_status,
-      COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.refund_status,'none') AS refund_status,
-      COALESCE(o.stock_returned,0) AS stock_returned, '' AS tracking_number,
-      NULL AS item_id, NULL AS product_id, '' AS sku, 'Refund' AS product_name, '' AS variant,
-      0 AS quantity, 0 AS unit_price, 0 AS subtotal,
-      date(o.refund_processed_at, '+7 hours') AS event_date
-    FROM orders o
-    WHERE o.deleted_at IS NULL AND COALESCE(o.refund_amount,0) > 0
-      AND o.refund_processed_at IS NOT NULL
-      AND date(o.refund_processed_at, '+7 hours') BETWEEN ? AND ?
-    UNION ALL
-    SELECT 'adjustment' AS row_type, 'cancelled' AS adjustment_type,
-      COALESCE(o.total_amount,0) AS adjustment_amount,
-      date(o.cancelled_at, '+7 hours') AS order_date,
-      o.created_at, o.order_number, o.platform, o.total_amount, o.payment_method, 'cancelled' AS order_status,
-      COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.refund_status,'none') AS refund_status,
-      COALESCE(o.stock_returned,0) AS stock_returned, '' AS tracking_number,
-      NULL AS item_id, NULL AS product_id, '' AS sku, 'Pembatalan' AS product_name, '' AS variant,
-      0 AS quantity, 0 AS unit_price, 0 AS subtotal,
-      date(o.cancelled_at, '+7 hours') AS event_date
-    FROM orders o
-    WHERE o.deleted_at IS NULL AND LOWER(COALESCE(o.order_status,'')) = 'cancelled'
-      AND o.cancelled_at IS NOT NULL
-      AND date(o.cancelled_at, '+7 hours') BETWEEN ? AND ?
-      AND COALESCE(o.refund_amount,0) = 0
-    ORDER BY event_date ASC, order_number ASC
-  `).bind(from, to, from, to).all();
-
-  const summary = await env.DB.prepare(`
-    SELECT
-      (SELECT COUNT(*) FROM orders WHERE deleted_at IS NULL
-        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS order_count,
-      (SELECT COALESCE(SUM(total_amount),0) FROM orders WHERE deleted_at IS NULL
-        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS revenue,
-      (SELECT COALESCE(SUM(refund_amount),0) FROM orders WHERE deleted_at IS NULL
-        AND refund_processed_at IS NOT NULL
+  
 
 async function buildReportData(env, from, to) {
   const salesResult = await env.DB.prepare(`
