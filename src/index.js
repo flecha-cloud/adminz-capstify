@@ -2048,7 +2048,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
         body: { from: range.from, to: range.to, period: $("reportPeriod").value }
       });
       $("reportSummary").textContent = result.message;
-      if (result.spreadsheetUrl && /^https:\/\/docs\.google\.com\/spreadsheets\//.test(result.spreadsheetUrl)) {
+      if (result.spreadsheetUrl && result.spreadsheetUrl.startsWith("https://docs.google.com/spreadsheets/")) {
         const link = document.createElement("a");
         link.href = result.spreadsheetUrl;
         link.target = "_blank";
