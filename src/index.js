@@ -2371,16 +2371,82 @@ function buildExcelReport(report, range) {
     'xmlns:x="urn:schemas-microsoft-com:office:excel" ' +
     'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
     worksheet("Ringkasan", summaryRows) +
-    worksheet("Detail Pesanan", [headers, ...details]) +
-    "</Workbook>";
+
+function buildExcelSheets(report, range) {
+  const s = report.summary || {};
+
+  const summary = [
+    ["REKAP PENJUALAN CAPSTIFY"],
+    ["Periode", range.from + " s.d. " + range.to],
+    ["Order Masuk", Number(s.orderCount || 0)],
+    ["Sudah Ada Resi", Number(s.receiptOrders || 0)],
+    ["Diserahkan ke Logistik", Number(s.shippedOrders || 0)],
+    ["Belum Diproses", Number(s.unprocessedOrders || 0)],
+    ["Total Barang Diserahkan", Number(s.shippedQuantity || 0)],
+    ["Total Harga", Number(s.revenue || 0)],
+    ["Refund", Number(s.refunds || 0)],
+    ["Total Bersih", Number(s.netRevenue || 0)]
+  ];
+
+  const details = [[
+    "No.",
+    "Tanggal Order",
+    "Tanggal Resi",
+    "Tanggal Diserahkan ke Logistik",
+    "No. Pesanan",
+    "Platform",
+    "Pembayaran",
+    "Nama Produk",
+    "Jumlah Barang",
+    "Total Harga",
+    "Refund & Pembatalan",
+    "Total Final",
+    "Status",
+    "Nomor Resi"
+  ]];
+
+  (report.rows || []).forEach(function(x, i) {
+    const adj = x.row_type === "adjustment";
+    const cancelled = x.adjustment_type === "cancelled";
+
+    const product = adj
+      ? (cancelled ? "Pembatalan" : "Refund")
+      : [x.product_name || "", x.variant || ""]
+          .filter(Boolean).join(" - ");
+
+    details.push([
+      i + 1,
+      formatOrderDate(x.order_date, x.created_at, true),
+      x.tracking_received_at || "",
+      x.shipped_at || "",
+      x.order_number || "",
+      x.platform || "",
+      String(x.payment_method || "").toLowerCase() === "cod"
+        ? "COD" : "Non-COD",
+      product,
+      adj ? 0 : Number(x.quantity || 0),
+      adj ? 0 : Number(x.subtotal || 0),
+      adj ? Math.abs(Number(x.adjustment_amount || 0)) : "",
+      adj ? -Math.abs(Number(x.adjustment_amount || 0))
+          : Number(x.subtotal || 0),
+      adj ? (cancelled ? "Dibatalkan" : "Refund dicatat")
+          : reportStatusLabel(x.order_status),
+      x.tracking_number || ""
+    ]);
+  });
+
+  return {
+    summary: summary,
+    details: details
+  };
 }
 
-$("saveReportDrive").addEventListener("click", async () => {
+$("saveReportDrive").addEventListener("click", async function() {
   const range = reportDates();
   const button = $("saveReportDrive");
 
   button.disabled = true;
-  $("reportSummary").textContent = "Menyiapkan file Excel...";
+  $("reportSummary").textContent = "Menyiapkan Excel...";
 
   try {
     const report = await apiFetch(
@@ -2391,42 +2457,72 @@ $("saveReportDrive").addEventListener("click", async () => {
     );
 
     if (!report || report.success !== true) {
-      throw new Error(report?.message || "Gagal mengambil data rekap.");
+      throw new Error(report && report.message
+        ? report.message : "Gagal mengambil data rekap.");
     }
 
-    const xml = buildExcelReport(report, range);
+    if (!window.XLSX) {
+      await new Promise(function(resolve, reject) {
+        const script = document.createElement("script");
+        script.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+        script.onload = resolve;
+        script.onerror = function() {
+          reject(new Error("Gagal memuat library Excel. Periksa koneksi internet."));
+        };
+        document.head.appendChild(script);
+      });
+    }
 
-    const blob = new Blob(
-      ["\uFEFF", xml],
-      { type: "application/vnd.ms-excel;charset=utf-8" }
+    const data = buildExcelSheets(report, range);
+    const workbook = XLSX.utils.book_new();
+
+    const sheetSummary = XLSX.utils.aoa_to_sheet(data.summary);
+    const sheetDetails = XLSX.utils.aoa_to_sheet(data.details);
+
+    sheetSummary["!cols"] = [
+      { wch: 32 },
+      { wch: 28 }
+    ];
+
+    sheetDetails["!cols"] = [
+      { wch: 7 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 25 },
+      { wch: 22 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 35 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 20 },
+      { wch: 18 },
+      { wch: 20 },
+      { wch: 22 }
+    ];
+
+    XLSX.utils.book_append_sheet(workbook, sheetSummary, "Ringkasan");
+    XLSX.utils.book_append_sheet(workbook, sheetDetails, "Detail Pesanan");
+
+    XLSX.writeFile(
+      workbook,
+      "Rekap_Capstify_" + range.from + "_sd_" + range.to + ".xlsx"
     );
 
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-
-    link.href = url;
-    link.download =
-      "Rekap_Capstify_" + range.from + "_sd_" + range.to + ".xls";
-
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    URL.revokeObjectURL(url);
-
     $("reportSummary").textContent =
-      "Rekap berhasil diunduh. Silakan periksa folder Download.";
+      "File Excel berhasil dibuat. Periksa folder Download.";
 
     showToast("Rekap Excel berhasil diunduh.");
 
   } catch (error) {
     $("reportSummary").textContent = error.message;
-    showToast(error.message || "Gagal mengunduh rekap.");
+    showToast(error.message || "Gagal mengunduh Excel.");
 
   } finally {
     button.disabled = false;
   }
 });
+
   
 
   initialize();
