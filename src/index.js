@@ -2061,7 +2061,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
       "Pesanan Dikirim "+period+": "+Number(metrics.shippedOrders||0),
       "Total Pesanan: "+Number(metrics.totalOrders||0),
       "Produk Terjual: "+Number(metrics.productsSold||0)+" item"
-    ].join("\n");
+    ].join("\\n");
   }
   $("generateReportChat").addEventListener("click",async()=>{
     const button=$("generateReportChat"),range=reportDates();button.disabled=true;
