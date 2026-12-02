@@ -57,9 +57,11 @@ async function ensureOrderDateSchema(env) {
     orderDateSchemaPromise = (async () => {
       const columns = await env.DB.prepare("PRAGMA table_info(orders)").all();
       const hasOrderDate = (columns.results || []).some(column => column.name === "order_date");
-      if (!hasOrderDate) {
-        await env.DB.prepare("ALTER TABLE orders ADD COLUMN order_date TEXT").run();
-      }
+      if (!hasOrderDate) await env.DB.prepare("ALTER TABLE orders ADD COLUMN order_date TEXT").run();
+      const shipmentColumns = await env.DB.prepare("PRAGMA table_info(shipments)").all();
+      const names = new Set((shipmentColumns.results || []).map(column => column.name));
+      if (!names.has("tracking_received_at")) await env.DB.prepare("ALTER TABLE shipments ADD COLUMN tracking_received_at TEXT").run();
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_shipments_tracking_received_at ON shipments(tracking_received_at)").run();
     })().catch(err => {
       orderDateSchemaPromise = null;
       throw err;
@@ -77,6 +79,16 @@ function normalizeOrderDate(value) {
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
   return `${match[3]}-${match[2]}-${match[1]}`;
 }
+
+function normalizeIsoDate(value) {
+  const raw = String(value || "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) return null;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? raw : null;
+}
+function jakartaMidnight(value) { return value ? `${value}T00:00:00+07:00` : null; }
 
 async function ensureSessionSchema(env) {
   if (!sessionSchemaPromise) {
@@ -249,25 +261,23 @@ async function readBody(request) {
 async function buildReportChatMetrics(env, from, to) {
   const result = await env.DB.prepare(`
     SELECT
-      (SELECT COUNT(*) FROM orders
-        WHERE deleted_at IS NULL
-          AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS created_orders,
-      (SELECT COUNT(DISTINCT o.id) FROM orders o
-        INNER JOIN shipments sh ON sh.order_id = o.id
+      (SELECT COUNT(*) FROM orders WHERE deleted_at IS NULL
+        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS created_orders,
+      (SELECT COUNT(DISTINCT o.id) FROM orders o INNER JOIN shipments sh ON sh.order_id = o.id
+        WHERE o.deleted_at IS NULL AND sh.tracking_received_at IS NOT NULL
+        AND date(sh.tracking_received_at, '+7 hours') BETWEEN ? AND ?) AS receipt_orders,
+      (SELECT COUNT(DISTINCT o.id) FROM orders o INNER JOIN shipments sh ON sh.order_id = o.id
         WHERE o.deleted_at IS NULL AND sh.shipped_at IS NOT NULL
-          AND date(sh.shipped_at, '+7 hours') BETWEEN ? AND ?) AS shipped_orders,
-      (SELECT COUNT(*) FROM orders WHERE deleted_at IS NULL) AS total_orders,
-      (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi
-        INNER JOIN orders o ON o.id = oi.order_id
-        WHERE o.deleted_at IS NULL
-          AND LOWER(COALESCE(o.order_status, '')) != 'cancelled'
-          AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?) AS products_sold
-  `).bind(from, to, from, to, from, to).first();
+        AND date(sh.shipped_at, '+7 hours') BETWEEN ? AND ?) AS shipped_orders,
+      (SELECT COUNT(*) FROM orders WHERE deleted_at IS NULL
+        AND LOWER(COALESCE(order_status, 'new')) = 'new'
+        AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS unprocessed_orders
+  `).bind(from, to, from, to, from, to, from, to).first();
   return {
     createdOrders: Number(result?.created_orders || 0),
+    receiptOrders: Number(result?.receipt_orders || 0),
     shippedOrders: Number(result?.shipped_orders || 0),
-    totalOrders: Number(result?.total_orders || 0),
-    productsSold: Number(result?.products_sold || 0)
+    unprocessedOrders: Number(result?.unprocessed_orders || 0)
   };
 }
 
@@ -288,6 +298,7 @@ async function buildReportData(env, from, to) {
       COALESCE(o.refund_status, 'none') AS refund_status,
       COALESCE(o.stock_returned, 0) AS stock_returned,
       sh.tracking_number,
+      sh.tracking_received_at,
       sh.shipping_status,
       sh.shipped_at,
       sh.delivered_at,
@@ -304,12 +315,16 @@ async function buildReportData(env, from, to) {
     LEFT JOIN order_items oi ON oi.order_id = o.id
     LEFT JOIN shipments sh ON sh.order_id = o.id
     WHERE o.deleted_at IS NULL
-      AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
+      AND (
+        COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?
+        OR date(sh.tracking_received_at, '+7 hours') BETWEEN ? AND ?
+        OR date(sh.shipped_at, '+7 hours') BETWEEN ? AND ?
+      )
     ORDER BY
       COALESCE(o.order_date, date(o.created_at, '+7 hours')) ASC,
       o.id ASC,
       oi.id ASC
-  `).bind(from, to).all();
+  `).bind(from, to, from, to, from, to).all();
 
   const adjustmentResult = await env.DB.prepare(`
     SELECT
@@ -327,6 +342,7 @@ async function buildReportData(env, from, to) {
       COALESCE(o.refund_status, 'none') AS refund_status,
       COALESCE(o.stock_returned, 0) AS stock_returned,
       '' AS tracking_number,
+      NULL AS tracking_received_at,
       '' AS shipping_status,
       NULL AS shipped_at,
       NULL AS delivered_at,
@@ -362,6 +378,7 @@ async function buildReportData(env, from, to) {
       COALESCE(o.refund_status, 'none') AS refund_status,
       COALESCE(o.stock_returned, 0) AS stock_returned,
       '' AS tracking_number,
+      NULL AS tracking_received_at,
       '' AS shipping_status,
       NULL AS shipped_at,
       NULL AS delivered_at,
@@ -420,6 +437,23 @@ async function buildReportData(env, from, to) {
       ) AS shipped_orders,
 
       (
+        SELECT COUNT(DISTINCT o.id)
+        FROM orders o
+        INNER JOIN shipments sh ON sh.order_id = o.id
+        WHERE o.deleted_at IS NULL
+          AND sh.tracking_received_at IS NOT NULL
+          AND date(sh.tracking_received_at, '+7 hours') BETWEEN ? AND ?
+      ) AS receipt_orders,
+
+      (
+        SELECT COUNT(*)
+        FROM orders
+        WHERE deleted_at IS NULL
+          AND LOWER(COALESCE(order_status, 'new')) = 'new'
+          AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?
+      ) AS unprocessed_orders,
+
+      (
         SELECT COALESCE(SUM(oi.quantity), 0)
         FROM orders o
         INNER JOIN order_items oi ON oi.order_id = o.id
@@ -451,6 +485,8 @@ async function buildReportData(env, from, to) {
     from, to,
     from, to,
     from, to,
+    from, to,
+    from, to,
     from, to
   ).first();
 
@@ -476,6 +512,8 @@ async function buildReportData(env, from, to) {
       cancellationAmount: 0,
       netRevenue: revenue - refundAmount,
       shippedOrders: Number(summary?.shipped_orders || 0),
+      receiptOrders: Number(summary?.receipt_orders || 0),
+      unprocessedOrders: Number(summary?.unprocessed_orders || 0),
       shippedQuantity: Number(summary?.shipped_quantity || 0),
       inTransitQuantity: Number(summary?.in_transit_quantity || 0),
       totalOrders: Number(summary?.total_orders || 0)
@@ -858,7 +896,7 @@ async function api(request, env, path) {
       SELECT o.id, o.order_number, o.platform, o.customer_name, o.customer_phone,
              o.shipping_address, o.total_amount, o.payment_method, o.order_status, COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.stock_returned,0) AS stock_returned,
              COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
-             o.created_at, sh.shipped_at, sh.delivered_at,
+             o.created_at, sh.tracking_received_at, sh.shipped_at, sh.delivered_at,
              COALESCE(sh.courier, '') AS courier,
              COALESCE(sh.tracking_number, '') AS tracking_number,
              COALESCE(sh.notes, '') AS shipping_notes,
@@ -1102,6 +1140,7 @@ async function api(request, env, path) {
 
   const orderStatusMatch = path.match(/^\/api\/orders\/(\d+)\/status$/);
   if (method === "POST" && orderStatusMatch) {
+    await ensureOrderDateSchema(env);
     const orderId = Number(orderStatusMatch[1]), b = await readBody(request);
     const nextStatus = b?.status;
     if (!Number.isSafeInteger(orderId) || orderId < 1 || !["processing", "packed", "shipped", "delivered", "completed", "cancelled"].includes(nextStatus))
@@ -1126,8 +1165,14 @@ async function api(request, env, path) {
     const recipient = String(shipping?.recipient || "").trim().slice(0, 150);
     const phone = String(shipping?.phone || "").trim().slice(0, 40);
     const address = String(shipping?.address || "").trim().slice(0, 1000);
+    const trackingReceivedDate = normalizeIsoDate(b?.trackingReceivedAt || shipping?.trackingReceivedAt);
+    const handoverDate = normalizeIsoDate(b?.shippedAt || shipping?.shippedAt);
     if (nextStatus === "packed" && (!courier || !trackingNumber))
       return json({ success: false, message: "Lengkapi kurir dan nomor resi sebelum pesanan dikemas." }, 400);
+    if (nextStatus === "packed" && (b?.trackingReceivedAt || shipping?.trackingReceivedAt) && !trackingReceivedDate)
+      return json({ success: false, message: "Tanggal resi tidak valid." }, 400);
+    if (nextStatus === "shipped" && (b?.shippedAt || shipping?.shippedAt) && !handoverDate)
+      return json({ success: false, message: "Tanggal penyerahan ke logistik tidak valid." }, 400);
 
     const items = await env.DB.prepare("SELECT product_id, sku, quantity FROM order_items WHERE order_id = ?").bind(orderId).all();
     const stockMap = new Map();
@@ -1186,11 +1231,12 @@ async function api(request, env, path) {
       UPDATE shipments SET shipping_status = ?,
         courier = CASE WHEN ? = 'packed' THEN ? ELSE courier END,
         tracking_number = CASE WHEN ? = 'packed' THEN ? ELSE tracking_number END,
+        tracking_received_at = CASE WHEN ? = 'packed' THEN COALESCE(?, tracking_received_at, CURRENT_TIMESTAMP) ELSE tracking_received_at END,
         notes = CASE WHEN ? = 'packed' THEN ? ELSE notes END,
-        shipped_at = CASE WHEN ? = 'shipped' THEN COALESCE(shipped_at, CURRENT_TIMESTAMP) ELSE shipped_at END,
+        shipped_at = CASE WHEN ? = 'shipped' THEN COALESCE(?, shipped_at, CURRENT_TIMESTAMP) ELSE shipped_at END,
         delivered_at = CASE WHEN ? IN ('delivered','completed') THEN COALESCE(delivered_at, CURRENT_TIMESTAMP) ELSE delivered_at END
       WHERE order_id = ? AND changes() = ?
-    `).bind(["delivered", "completed"].includes(nextStatus) ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, courier, nextStatus, trackingNumber, nextStatus, JSON.stringify({ city, recipient, phone, address }), nextStatus, nextStatus, orderId, expectedPreviousChanges));
+    `).bind(["delivered", "completed"].includes(nextStatus) ? "delivered" : nextStatus === "shipped" ? "shipped" : nextStatus === "cancelled" ? "cancelled" : "pending", nextStatus, courier, nextStatus, trackingNumber, nextStatus, jakartaMidnight(trackingReceivedDate), nextStatus, JSON.stringify({ city, recipient, phone, address }), nextStatus, jakartaMidnight(handoverDate), nextStatus, orderId, expectedPreviousChanges));
     statements.push(env.DB.prepare(`INSERT INTO activity_logs (user_id, action, entity_type, entity_id, description)
       SELECT ?, 'update_status', 'order', ?, ? WHERE changes() = 1`).bind(user.id, orderId, `Status pesanan ${order.order_number}: ${oldStatus} menjadi ${nextStatus}`));
     await env.DB.batch(statements);
@@ -1320,6 +1366,7 @@ async function api(request, env, path) {
   }
 
   if (method === "POST" && path === "/api/reports/google-sheets") {
+    await ensureOrderDateSchema(env);
     const b = await readBody(request);
     const from = String(b?.from || "");
     const to = String(b?.to || "");
@@ -1350,6 +1397,7 @@ async function api(request, env, path) {
   }
 
   if (method === "GET" && path === "/api/reports/chat") {
+    await ensureOrderDateSchema(env);
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
       return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
@@ -1358,6 +1406,7 @@ async function api(request, env, path) {
   }
 
   if (method === "GET" && path === "/api/reports") {
+    await ensureOrderDateSchema(env);
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
       return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
@@ -2179,16 +2228,15 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   function reportChatPeriodWords(){const p=$("reportPeriod").value;return p==="weekly"?"Minggu Ini":p==="monthly"?"Bulan Ini":"Hari Ini";}
   function reportChatDateLabel(from,to){return from===to?from:(from+" s.d. "+to);}
   function buildReportChatText(metrics,range){
-    const period=reportChatPeriodWords();
     return [
-      "📊 LAPORAN CAPSTIFY",
-      "Periode: "+reportChatDateLabel(range.from,range.to),
+      "*REKAP "+reportPeriodLabel()+" CAPSTIFY*",
+      "Tanggal: "+reportChatDateLabel(range.from,range.to),
       "",
-      "Pesanan Dibuat "+period+": "+Number(metrics.createdOrders||0),
-      "Pesanan Dikirim "+period+": "+Number(metrics.shippedOrders||0),
-      "Total Pesanan: "+Number(metrics.totalOrders||0),
-      "Produk Terjual: "+Number(metrics.productsSold||0)+" item"
-    ].join("\\n");
+      "1. Order Masuk: "+Number(metrics.createdOrders||0),
+      "2. Barang Sudah Ada Resi: "+Number(metrics.receiptOrders||0),
+      "3. Barang Diserahkan ke Logistik: "+Number(metrics.shippedOrders||0),
+      "4. Barang Belum Diproses: "+Number(metrics.unprocessedOrders||0)
+    ].join("\n");
   }
   $("generateReportChat").addEventListener("click",async()=>{
     const button=$("generateReportChat"),range=reportDates();button.disabled=true;
