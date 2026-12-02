@@ -246,6 +246,31 @@ async function readBody(request) {
   catch { return null; }
 }
 
+async function buildReportChatMetrics(env, from, to) {
+  const result = await env.DB.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM orders
+        WHERE deleted_at IS NULL
+          AND COALESCE(order_date, date(created_at, '+7 hours')) BETWEEN ? AND ?) AS created_orders,
+      (SELECT COUNT(DISTINCT o.id) FROM orders o
+        INNER JOIN shipments sh ON sh.order_id = o.id
+        WHERE o.deleted_at IS NULL AND sh.shipped_at IS NOT NULL
+          AND date(sh.shipped_at, '+7 hours') BETWEEN ? AND ?) AS shipped_orders,
+      (SELECT COUNT(*) FROM orders WHERE deleted_at IS NULL) AS total_orders,
+      (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi
+        INNER JOIN orders o ON o.id = oi.order_id
+        WHERE o.deleted_at IS NULL
+          AND LOWER(COALESCE(o.order_status, '')) != 'cancelled'
+          AND COALESCE(o.order_date, date(o.created_at, '+7 hours')) BETWEEN ? AND ?) AS products_sold
+  `).bind(from, to, from, to, from, to).first();
+  return {
+    createdOrders: Number(result?.created_orders || 0),
+    shippedOrders: Number(result?.shipped_orders || 0),
+    totalOrders: Number(result?.total_orders || 0),
+    productsSold: Number(result?.products_sold || 0)
+  };
+}
+
 async function buildReportData(env, from, to) {
   const salesResult = await env.DB.prepare(`
     SELECT 'sale' AS row_type, '' AS adjustment_type, 0 AS adjustment_amount,
@@ -1242,6 +1267,14 @@ async function api(request, env, path) {
     return json({ success: true, message: "Laporan berhasil diperbarui di Google Sheets.", spreadsheetUrl: data.spreadsheetUrl || "" });
   }
 
+  if (method === "GET" && path === "/api/reports/chat") {
+    const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
+    if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
+      return json({ success: false, message: "Rentang tanggal laporan tidak valid." }, 400);
+    const metrics = await buildReportChatMetrics(env, from, to);
+    return json({ success: true, from, to, metrics });
+  }
+
   if (method === "GET" && path === "/api/reports") {
     const url = new URL(request.url), from = url.searchParams.get("from"), to = url.searchParams.get("to");
     if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)
@@ -1460,10 +1493,13 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
    <div class="panel">
     <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
     <label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date">
-    <button id="saveReportDrive" class="primary" type="button" style="margin-top:18px;width:100%">☁️ Buat / Perbarui Laporan di Google Drive</button>
+    <button id="saveReportDrive" class="primary" type="button" style="margin-top:18px;width:100%">☁️ Buat / Perbarui Google Sheets</button>
+    <button id="generateReportChat" class="secondary" type="button" style="margin-top:10px;width:100%">💬 Generate Laporan Chat</button>
     <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p>
-    <p class="muted" style="margin-top:8px">Laporan tersimpan dalam satu Google Spreadsheet lengkap: Dashboard, Harian, Mingguan, Bulanan, dan Detail Pesanan. Data periode yang sama diperbarui, bukan dibuat berulang.</p>
+    <p class="muted" style="margin-top:8px">Google Sheets berisi 4 tab: Detail Pesanan, Harian, Mingguan, dan Bulanan. Platform serta refund/pembatalan tercatat di Detail Pesanan.</p>
     <div id="reportSummary" class="muted" style="margin-top:12px"></div>
+    <div id="reportChatPreview" class="hidden" style="margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px;white-space:pre-wrap;color:var(--text);background:var(--panel)"></div>
+    <button id="copyReportChat" class="secondary hidden" type="button" style="margin-top:10px;width:100%">📋 Salin Laporan Chat</button>
    </div>
   </section>
  </main>
@@ -2025,7 +2061,46 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   function dateOnly(d){return \`\${d.getFullYear()}-\${String(d.getMonth()+1).padStart(2,"0")}-\${String(d.getDate()).padStart(2,"0")}\`;}
   function reportDates(){const raw=$("reportDate").value||dateOnly(new Date());const d=new Date(raw+"T12:00:00");let from,to;const period=$("reportPeriod").value;if(period==="monthly"){from=new Date(d.getFullYear(),d.getMonth(),1);to=new Date(d.getFullYear(),d.getMonth()+1,0);}else if(period==="weekly"){const day=(d.getDay()+6)%7;from=new Date(d);from.setDate(d.getDate()-day);to=new Date(from);to.setDate(from.getDate()+6);}else{from=new Date(d);to=new Date(d);}return {from:dateOnly(from),to:dateOnly(to)};}
   function updateReportRange(){if(!$('reportDate').value)$('reportDate').value=dateOnly(new Date());const r=reportDates();$('reportRange').textContent=\`Periode: \${r.from} sampai \${r.to}\`;}
-  $("reportPeriod").addEventListener("change",updateReportRange);$("reportDate").addEventListener("change",updateReportRange);
+  let generatedReportChat = "";
+  function clearReportChatPreview(){generatedReportChat="";$("reportChatPreview").classList.add("hidden");$("copyReportChat").classList.add("hidden");}
+  $("reportPeriod").addEventListener("change",()=>{updateReportRange();clearReportChatPreview();});
+  $("reportDate").addEventListener("change",()=>{updateReportRange();clearReportChatPreview();});
+  function reportChatPeriodWords(){const p=$("reportPeriod").value;return p==="weekly"?"Minggu Ini":p==="monthly"?"Bulan Ini":"Hari Ini";}
+  function reportChatDateLabel(from,to){return from===to?from:(from+" s.d. "+to);}
+  function buildReportChatText(metrics,range){
+    const period=reportChatPeriodWords();
+    return [
+      "📊 LAPORAN CAPSTIFY",
+      "Periode: "+reportChatDateLabel(range.from,range.to),
+      "",
+      "Pesanan Dibuat "+period+": "+Number(metrics.createdOrders||0),
+      "Pesanan Dikirim "+period+": "+Number(metrics.shippedOrders||0),
+      "Total Pesanan: "+Number(metrics.totalOrders||0),
+      "Produk Terjual: "+Number(metrics.productsSold||0)+" item"
+    ].join("\n");
+  }
+  $("generateReportChat").addEventListener("click",async()=>{
+    const button=$("generateReportChat"),range=reportDates();button.disabled=true;
+    clearReportChatPreview();
+    $("reportSummary").textContent="Membuat laporan chat...";
+    try{
+      const result=await apiFetch("/api/reports/chat?from="+encodeURIComponent(range.from)+"&to="+encodeURIComponent(range.to));
+      generatedReportChat=buildReportChatText(result.metrics||{},range);
+      $("reportChatPreview").textContent=generatedReportChat;
+      $("reportChatPreview").classList.remove("hidden");
+      $("copyReportChat").classList.remove("hidden");
+      $("reportSummary").textContent="Laporan chat berhasil dibuat. Kamu bisa menyalinnya dan menambahkan keterangan sendiri.";
+    }catch(error){$("reportSummary").textContent=error.message;showToast(error.message);}
+    finally{button.disabled=false;}
+  });
+  $("copyReportChat").addEventListener("click",async()=>{
+    if(!generatedReportChat)return;
+    try{
+      if(navigator.clipboard&&window.isSecureContext)await navigator.clipboard.writeText(generatedReportChat);
+      else{const area=document.createElement("textarea");area.value=generatedReportChat;area.style.position="fixed";area.style.opacity="0";document.body.appendChild(area);area.select();const copied=document.execCommand("copy");area.remove();if(!copied)throw new Error("Browser tidak mengizinkan penyalinan otomatis.");}
+      showToast("Laporan chat berhasil disalin.");
+    }catch(error){showToast(error.message||"Gagal menyalin laporan chat.");}
+  });
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
   function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan",partially_refunded:"Refund",refunded:"Refund"})[String(status||"new").toLowerCase()]||String(status||"—");}
