@@ -2334,44 +2334,6 @@ function buildExcelReport(report, range) {
       ? -Math.abs(Number(x.adjustment_amount || 0))
       : Number(x.subtotal || 0);
 
-    const status = adjustment
-      ? (cancelled ? "Dibatalkan" : "Refund dicatat")
-      : reportStatusLabel(x.order_status);
-
-    return [
-      i + 1,
-      formatOrderDate(x.order_date, x.created_at, true),
-      x.tracking_received_at || "",
-      x.shipped_at || "",
-      x.order_number || "",
-      x.platform || "",
-      String(x.payment_method || "").toLowerCase() === "cod" ? "COD" : "Non-COD",
-      product,
-      adjustment ? 0 : Number(x.quantity || 0),
-      adjustment ? 0 : Number(x.subtotal || 0),
-      adjustment ? Math.abs(Number(x.adjustment_amount || 0)) : "",
-      amount,
-      status,
-      x.tracking_number || ""
-    ];
-  });
-
-  function worksheet(name, rows) {
-  return '<Worksheet ss:Name="' + name + '"><Table>' +
-    rows.map(row =>
-      '<Row>' + row.map(excelCell).join('') + '</Row>'
-    ).join('') +
-    '</Table></Worksheet>';
-}
-
-  return '<?xml version="1.0" encoding="UTF-8"?>' +
-    '<?mso-application progid="Excel.Sheet"?>' +
-    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" ' +
-    'xmlns:o="urn:schemas-microsoft-com:office:office" ' +
-    'xmlns:x="urn:schemas-microsoft-com:office:excel" ' +
-    'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
-    worksheet("Ringkasan", summaryRows) +
-
 function buildExcelSheets(report, range) {
   const s = report.summary || {};
 
