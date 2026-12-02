@@ -1632,10 +1632,10 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
    <div class="panel">
     <label>Jenis Rekap</label><select id="reportPeriod"><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select>
     <label>Tanggal / Bulan Acuan</label><input id="reportDate" type="date">
-    <button id="saveReportDrive" class="primary" type="button" style="margin-top:18px;width:100%">☁️ Buat / Perbarui Google Sheets</button>
+    <button id="saveReportDrive" class="primary" type="button" style="margin-top:18px;width:100%">📥 Download Rekap Excel (.xls)</button>
     <button id="generateReportChat" class="secondary" type="button" style="margin-top:10px;width:100%">💬 Generate Laporan Chat</button>
     <p class="muted" id="reportRange" style="margin-top:12px">Pilih periode laporan.</p>
-    <p class="muted" style="margin-top:8px">Google Sheets berisi 4 tab: Detail Pesanan, Harian, Mingguan, dan Bulanan. Platform serta refund/pembatalan tercatat di Detail Pesanan.</p>
+    <p class="muted" style="margin-top:8px">File Excel berisi Ringkasan dan Detail Pesanan sesuai periode yang dipilih.</p>
     <div id="reportSummary" class="muted" style="margin-top:12px"></div>
     <div id="reportChatPreview" class="hidden" style="margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px;white-space:pre-wrap;color:var(--text);background:var(--panel)"></div>
     <button id="copyReportChat" class="secondary hidden" type="button" style="margin-top:10px;width:100%">📋 Salin Laporan Chat</button>
@@ -2271,37 +2271,161 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   });}
   function reportDocumentRows(rows){return reportTableRows(rows);}
   function csvValue(value){let text=String(value??"");if("=+@-".includes(text[0])||text.charCodeAt(0)===9||text.charCodeAt(0)===13)text="'"+text;return '"'+text.replace(/"/g,'""')+'"';}
-  $("saveReportDrive").addEventListener("click", async () => {
-    const range = reportDates();
-    const button = $("saveReportDrive");
-    button.disabled = true;
-    $("reportSummary").textContent = "Menyimpan laporan ke Google Drive...";
-    try {
-      const result = await apiFetch("/api/reports/google-sheets", {
-        method: "POST",
-        body: { from: range.from, to: range.to, period: $("reportPeriod").value }
-      });
-      $("reportSummary").textContent = result.message;
-      if (result.spreadsheetUrl && result.spreadsheetUrl.startsWith("https://docs.google.com/spreadsheets/")) {
-        const link = document.createElement("a");
-        link.href = result.spreadsheetUrl;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "Buka Google Spreadsheet lengkap ↗";
-        link.style.cssText = "display:inline-block;margin-top:10px;color:#FFFFFF;font-weight:700;text-decoration:underline";
-        $("reportSummary").appendChild(document.createElement("br"));
-        $("reportSummary").appendChild(link);
-      }
-      showToast(result.message);
-    } catch (error) {
-      $("reportSummary").textContent = error.message;
-      showToast(error.message);
-    } finally {
-      button.disabled = false;
-    }
+
+  
+function excelEscape(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function excelCell(value) {
+  const numeric = typeof value === "number" && Number.isFinite(value);
+  return `<Cell><Data ss:Type="${numeric ? "Number" : "String"}">${excelEscape(value)}</Data></Cell>`;
+}
+
+function buildExcelReport(report, range) {
+  const s = report.summary || {};
+
+  const summaryRows = [
+    ["REKAP PENJUALAN CAPSTIFY", reportPeriodLabel()],
+    ["Periode", range.from + " s.d. " + range.to],
+    ["Order Masuk", Number(s.orderCount || 0)],
+    ["Sudah Ada Resi", Number(s.receiptOrders || 0)],
+    ["Diserahkan ke Logistik", Number(s.shippedOrders || 0)],
+    ["Belum Diproses", Number(s.unprocessedOrders || 0)],
+    ["Total Barang Diserahkan", Number(s.shippedQuantity || 0)],
+    ["Total Harga", Number(s.revenue || 0)],
+    ["Refund", Number(s.refunds || 0)],
+    ["Total Bersih", Number(s.netRevenue || 0)]
+  ];
+
+  const headers = [
+    "No.",
+    "Tanggal Order",
+    "Tanggal Resi",
+    "Tanggal Diserahkan ke Logistik",
+    "No. Pesanan",
+    "Platform",
+    "Pembayaran",
+    "Nama Produk",
+    "Jumlah Barang",
+    "Total Harga",
+    "Refund & Pembatalan",
+    "Total Final",
+    "Status",
+    "Nomor Resi"
+  ];
+
+  const details = (report.rows || []).map((x, i) => {
+    const adjustment = x.row_type === "adjustment";
+    const cancelled = x.adjustment_type === "cancelled";
+
+    const product = adjustment
+      ? (cancelled ? "Pembatalan" : "Refund")
+      : [x.product_name || "", x.variant || ""].filter(Boolean).join(" - ");
+
+    const amount = adjustment
+      ? -Math.abs(Number(x.adjustment_amount || 0))
+      : Number(x.subtotal || 0);
+
+    const status = adjustment
+      ? (cancelled ? "Dibatalkan" : "Refund dicatat")
+      : reportStatusLabel(x.order_status);
+
+    return [
+      i + 1,
+      formatOrderDate(x.order_date, x.created_at, true),
+      x.tracking_received_at || "",
+      x.shipped_at || "",
+      x.order_number || "",
+      x.platform || "",
+      String(x.payment_method || "").toLowerCase() === "cod" ? "COD" : "Non-COD",
+      product,
+      adjustment ? 0 : Number(x.quantity || 0),
+      adjustment ? 0 : Number(x.subtotal || 0),
+      adjustment ? Math.abs(Number(x.adjustment_amount || 0)) : "",
+      amount,
+      status,
+      x.tracking_number || ""
+    ];
   });
 
+  function worksheet(name, rows) {
+    return `<Worksheet ss:Name="${name}"><Table>${
+      rows.map(row =>
+        "<Row>" + row.map(excelCell).join("") + "</Row>"
+      ).join("")
+    }</Table></Worksheet>`;
+  }
 
+  return '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<?mso-application progid="Excel.Sheet"?>' +
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" ' +
+    'xmlns:o="urn:schemas-microsoft-com:office:office" ' +
+    'xmlns:x="urn:schemas-microsoft-com:office:excel" ' +
+    'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
+    worksheet("Ringkasan", summaryRows) +
+    worksheet("Detail Pesanan", [headers, ...details]) +
+    "</Workbook>";
+}
+
+$("saveReportDrive").addEventListener("click", async () => {
+  const range = reportDates();
+  const button = $("saveReportDrive");
+
+  button.disabled = true;
+  $("reportSummary").textContent = "Menyiapkan file Excel...";
+
+  try {
+    const report = await apiFetch(
+      "/api/reports?from=" +
+      encodeURIComponent(range.from) +
+      "&to=" +
+      encodeURIComponent(range.to)
+    );
+
+    if (!report || report.success !== true) {
+      throw new Error(report?.message || "Gagal mengambil data rekap.");
+    }
+
+    const xml = buildExcelReport(report, range);
+
+    const blob = new Blob(
+      ["\uFEFF", xml],
+      { type: "application/vnd.ms-excel;charset=utf-8" }
+    );
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download =
+      "Rekap_Capstify_" + range.from + "_sd_" + range.to + ".xls";
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    URL.revokeObjectURL(url);
+
+    $("reportSummary").textContent =
+      "Rekap berhasil diunduh. Silakan periksa folder Download.";
+
+    showToast("Rekap Excel berhasil diunduh.");
+
+  } catch (error) {
+    $("reportSummary").textContent = error.message;
+    showToast(error.message || "Gagal mengunduh rekap.");
+
+  } finally {
+    button.disabled = false;
+  }
+});
+  
 
   initialize();
 })();
