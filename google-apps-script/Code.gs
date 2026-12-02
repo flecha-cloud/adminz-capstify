@@ -306,7 +306,7 @@ function doPost(e) {
     const spreadsheet = getOrCreateReportSpreadsheet_();
     ensureReportTabs_(spreadsheet);
     upsertReportDetails_(spreadsheet, rows);
-    upsertReportPeriod_(spreadsheet, period, from, to, Number(summary.orderCount || 0), Number(summary.revenue || 0), Number(summary.refunds || 0), Number(summary.netRevenue != null ? summary.netRevenue : (Number(summary.revenue || 0) - Number(summary.refunds || 0))), rows);
+    upsertReportPeriod_(spreadsheet, period, from, to, summary, rows);
     SpreadsheetApp.flush();
     return reportJson_({ success: true, spreadsheetUrl: spreadsheet.getUrl(), message: "Laporan berhasil diperbarui di Google Drive." });
   } catch (err) {
@@ -337,12 +337,12 @@ function getOrCreateReportSpreadsheet_() {
 }
 
 function ensureReportTabs_(spreadsheet) {
-  const detailHeaders = ["Tanggal", "Nomor Pesanan", "Platform", "Pembayaran", "Produk / Keterangan", "Jumlah", "Total Harga Produk", "Refund & Pembatalan", "Total", "Status", "Nomor Resi", "Kunci Baris"];
+  const detailHeaders = ["Tanggal Order", "Nomor Pesanan", "Platform", "Pembayaran", "Produk / Keterangan", "Jumlah", "Total Harga", "Refund & Pembatalan", "Total Bersih", "Status", "Nomor Resi", "Tanggal Resi Didapat", "Tanggal Diserahkan ke Logistik", "Kunci Baris"];
   const tabs = [
     { name: "Detail Pesanan", headers: detailHeaders },
-    { name: "Harian", headers: ["Tanggal", "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Total Harga Produk", "Diperbarui", "Refund & Pembatalan", "Total Bersih"] },
-    { name: "Mingguan", headers: ["Periode Minggu", "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Total Harga Produk", "Diperbarui", "Refund & Pembatalan", "Total Bersih"] },
-    { name: "Bulanan", headers: ["Periode Bulan", "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Total Harga Produk", "Diperbarui", "Refund & Pembatalan", "Total Bersih"] }
+    { name: "Harian", headers: ["Tanggal", "Mulai", "Selesai", "Order Masuk", "Resi Didapat", "Diserahkan ke Logistik", "Belum Diproses", "Total Barang", "Total Harga", "Diperbarui", "Refund & Pembatalan", "Total Bersih"] },
+    { name: "Mingguan", headers: ["Periode Minggu", "Mulai", "Selesai", "Order Masuk", "Resi Didapat", "Diserahkan ke Logistik", "Belum Diproses", "Total Barang", "Total Harga", "Diperbarui", "Refund & Pembatalan", "Total Bersih"] },
+    { name: "Bulanan", headers: ["Periode Bulan", "Mulai", "Selesai", "Order Masuk", "Resi Didapat", "Diserahkan ke Logistik", "Belum Diproses", "Total Barang", "Total Harga", "Diperbarui", "Refund & Pembatalan", "Total Bersih"] }
   ];
 
   // Pastikan semua tab baru tersedia sebelum menghapus tab laporan lama.
@@ -361,7 +361,11 @@ function ensureReportTabs_(spreadsheet) {
   });
 
   // Urutan tab sesuai permintaan: Detail, Harian, Mingguan, Bulanan.
-  tabs.forEach((tab, index) => spreadsheet.getSheetByName(tab.name).setIndex(index + 1));
+  tabs.forEach((tab, index) => {
+    const sheet = spreadsheet.getSheetByName(tab.name);
+    spreadsheet.setActiveSheet(sheet);
+    spreadsheet.moveActiveSheet(index + 1);
+  });
   spreadsheet.setActiveSheet(spreadsheet.getSheetByName("Detail Pesanan"));
 }
 
@@ -373,50 +377,56 @@ function migrateDetailHeaders_(sheet, headers) {
     styleReportSheet_(sheet, headers.length);
     return;
   }
-
   const oldHeaders = sheet.getRange(1, 1, 1, Math.max(lastCol, 1)).getValues()[0].map(String);
-  const headerIndex = {};
-  oldHeaders.forEach((name, i) => { if (name) headerIndex[name] = i; });
-  const alreadyCurrent = headers.every((name, i) => oldHeaders[i] === name);
-  if (!alreadyCurrent && lastRow > 1) {
+  const oldIndex = {};
+  oldHeaders.forEach((name, i) => { if (name) oldIndex[name] = i; });
+  const newRows = [];
+  if (lastRow > 1) {
     const oldRows = sheet.getRange(2, 1, lastRow - 1, Math.max(lastCol, 1)).getValues();
-    const pick = (row, name, fallback) => {
-      const index = headerIndex[name];
-      return index != null ? row[index] : row[fallback];
-    };
-    const migrated = oldRows.map(row => {
-      const productTotal = Number(pick(row, "Total Harga Produk", 6) || 0);
-      const adjustment = Number(pick(row, "Refund / Pembatalan", 7) ?? pick(row, "Refund & Pembatalan", 7) ?? 0);
-      const key = pick(row, "Kunci Baris", 10) || pick(row, "Kunci Baris", 9) || "";
-      return [
-        pick(row, "Tanggal", 0), pick(row, "Nomor Pesanan", 1), pick(row, "Platform", 2),
-        pick(row, "Pembayaran", 3), pick(row, "Produk / Keterangan", 4), pick(row, "Jumlah", 5),
-        productTotal, adjustment, productTotal + adjustment,
-        pick(row, "Status", 8), pick(row, "Nomor Resi", 9), key
-      ];
+    oldRows.forEach(row => {
+      const pick = (names, fallback) => {
+        for (const name of names) {
+          if (oldIndex[name] != null) return row[oldIndex[name]];
+        }
+        return fallback == null ? "" : row[fallback];
+      };
+      newRows.push([
+        pick(["Tanggal Order", "Tanggal"], 0),
+        pick(["Nomor Pesanan"], 1),
+        pick(["Platform"], 2),
+        pick(["Pembayaran"], 3),
+        pick(["Produk / Keterangan", "Produk"], 4),
+        pick(["Jumlah"], 5),
+        pick(["Total Harga", "Total Harga Produk"], 6),
+        pick(["Refund & Pembatalan", "Refund / Pembatalan"], 7),
+        pick(["Total Bersih", "Total"], 8),
+        pick(["Status"], 9),
+        pick(["Nomor Resi"], 10),
+        pick(["Tanggal Resi Didapat"], null),
+        pick(["Tanggal Diserahkan ke Logistik"], null),
+        pick(["Kunci Baris"], 11)
+      ]);
     });
-    sheet.clearContents();
-    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-    if (migrated.length) sheet.getRange(2, 1, migrated.length, headers.length).setValues(migrated);
-  } else {
-    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   }
+  sheet.clearContents();
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  if (newRows.length) sheet.getRange(2, 1, newRows.length, headers.length).setValues(newRows);
   styleReportSheet_(sheet, headers.length);
   if (sheet.getMaxColumns() > headers.length) sheet.hideColumns(headers.length + 1, sheet.getMaxColumns() - headers.length);
   if (sheet.getLastRow() > 1) {
-    sheet.hideColumns(12);
+    sheet.hideColumns(headers.length);
     sheet.getRange(2, 7, sheet.getLastRow() - 1, 3).setNumberFormat('"Rp" #,##0;[Red]-"Rp" #,##0');
   }
 }
 
 function upsertReportDetails_(spreadsheet, rows) {
   const sheet = spreadsheet.getSheetByName("Detail Pesanan") || spreadsheet.insertSheet("Detail Pesanan");
-  const headers = ["Tanggal", "Nomor Pesanan", "Platform", "Pembayaran", "Produk / Keterangan", "Jumlah", "Total Harga Produk", "Refund & Pembatalan", "Total", "Status", "Nomor Resi", "Kunci Baris"];
+  const headers = ["Tanggal Order", "Nomor Pesanan", "Platform", "Pembayaran", "Produk / Keterangan", "Jumlah", "Total Harga", "Refund & Pembatalan", "Total Bersih", "Status", "Nomor Resi", "Tanggal Resi Didapat", "Tanggal Diserahkan ke Logistik", "Kunci Baris"];
   migrateDetailHeaders_(sheet, headers);
   const existing = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues() : [];
   const index = new Map();
   existing.forEach((row, i) => {
-    const key = typeof row[11] === "string" && row[11].includes("|") ? row[11] : "";
+    const key = typeof row[13] === "string" && row[13].includes("|") ? row[13] : "";
     if (key) index.set(key, i + 2);
   });
   const append = [];
@@ -432,28 +442,32 @@ function upsertReportDetails_(spreadsheet, rows) {
     const adjustmentValue = isAdjustment ? -Math.abs(Number(row.adjustment_amount || 0)) : "";
     const total = productTotal + (isAdjustment ? Number(adjustmentValue) : 0);
     const status = isAdjustment ? (eventType === "cancelled" ? "Dibatalkan" : "Refund dicatat") : row.order_status || "";
-    const values = [row.event_date || row.order_date || "", orderNumber, row.platform || "", String(row.payment_method || "non_cod").toLowerCase() === "cod" ? "COD" : "NONCOD", productLabel, Number(row.quantity || 0), productTotal, adjustmentValue, total, status, row.tracking_number || "", key];
+    const values = [
+      row.event_date || row.order_date || "", orderNumber, row.platform || "",
+      String(row.payment_method || "non_cod").toLowerCase() === "cod" ? "COD" : "Non-COD",
+      productLabel, Number(row.quantity || 0), productTotal, adjustmentValue, total,
+      status, row.tracking_number || "", row.tracking_received_at || "", row.shipped_at || "", key
+    ];
     const target = index.get(key);
     if (target) sheet.getRange(target, 1, 1, headers.length).setValues([values]);
     else append.push(values);
   });
   if (append.length) sheet.getRange(sheet.getLastRow() + 1, 1, append.length, headers.length).setValues(append);
   styleReportSheet_(sheet, headers.length);
-  sheet.hideColumns(12);
+  sheet.hideColumns(headers.length);
   if (sheet.getMaxColumns() > headers.length) sheet.hideColumns(headers.length + 1, sheet.getMaxColumns() - headers.length);
   if (sheet.getLastRow() > 1) sheet.getRange(2, 7, sheet.getLastRow() - 1, 3).setNumberFormat('"Rp" #,##0;[Red]-"Rp" #,##0');
 }
 
-function upsertReportPeriod_(spreadsheet, period, from, to, orderCount, revenue, refunds, netRevenue, rows) {
+function upsertReportPeriod_(spreadsheet, period, from, to, summary, rows) {
   const config = {
     daily: { name: "Harian", label: "Tanggal" },
     weekly: { name: "Mingguan", label: "Periode Minggu" },
     monthly: { name: "Bulanan", label: "Periode Bulan" }
   }[period];
   const sheet = spreadsheet.getSheetByName(config.name) || spreadsheet.insertSheet(config.name);
-  const headers = [config.label, "Mulai", "Selesai", "Jumlah Pesanan", "Total Produk", "Total Harga Produk", "Diperbarui", "Refund & Pembatalan", "Total Bersih"];
+  const headers = [config.label, "Mulai", "Selesai", "Order Masuk", "Resi Didapat", "Diserahkan ke Logistik", "Belum Diproses", "Total Barang", "Total Harga", "Diperbarui", "Refund & Pembatalan", "Total Bersih"];
   sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  const key = from + "|" + to;
   const last = sheet.getLastRow();
   let targetRow = 0;
   if (last > 1) {
@@ -464,12 +478,25 @@ function upsertReportPeriod_(spreadsheet, period, from, to, orderCount, revenue,
   }
   const quantity = rows.reduce((sum, row) => sum + (row.row_type === "sale" && String(row.order_status || "").toLowerCase() !== "cancelled" ? Number(row.quantity || 0) : 0), 0);
   const displayPeriod = period === "daily" ? from : period === "weekly" ? (from + " - " + to) : from.slice(0, 7);
-  const values = [displayPeriod, from, to, orderCount, quantity, revenue, new Date(), refunds, netRevenue];
+  const values = [
+    displayPeriod, from, to,
+    Number(summary.orderCount || 0),
+    Number(summary.receiptOrders || 0),
+    Number(summary.shippedOrders || 0),
+    Number(summary.unprocessedOrders || 0),
+    quantity,
+    Number(summary.revenue || 0),
+    new Date(),
+    Number(summary.refunds || 0),
+    Number(summary.netRevenue != null ? summary.netRevenue : (Number(summary.revenue || 0) - Number(summary.refunds || 0)))
+  ];
   if (targetRow) sheet.getRange(targetRow, 1, 1, headers.length).setValues([values]);
   else sheet.getRange(last + 1, 1, 1, headers.length).setValues([values]);
   styleReportSheet_(sheet, headers.length);
-  if (sheet.getLastRow() > 1) sheet.getRange(2, 6, sheet.getLastRow() - 1, 1).setNumberFormat('"Rp" #,##0');
-  if (sheet.getLastRow() > 1) sheet.getRange(2, 8, sheet.getLastRow() - 1, 2).setNumberFormat('"Rp" #,##0;[Red]-"Rp" #,##0');
+  if (sheet.getLastRow() > 1) {
+    sheet.getRange(2, 9, sheet.getLastRow() - 1, 1).setNumberFormat('"Rp" #,##0');
+    sheet.getRange(2, 11, sheet.getLastRow() - 1, 2).setNumberFormat('"Rp" #,##0;[Red]-"Rp" #,##0');
+  }
 }
 
 function styleReportSheet_(sheet, columnCount) {
