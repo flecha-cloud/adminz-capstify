@@ -2284,7 +2284,9 @@ function excelEscape(value) {
 
 function excelCell(value) {
   const numeric = typeof value === "number" && Number.isFinite(value);
-  return `<Cell><Data ss:Type="${numeric ? "Number" : "String"}">${excelEscape(value)}</Data></Cell>`;
+  return '<Cell><Data ss:Type="' +
+  (numeric ? 'Number' : 'String') +
+  '">' + excelEscape(value) + '</Data></Cell>';
 }
 
 function buildExcelReport(report, range) {
@@ -2355,12 +2357,12 @@ function buildExcelReport(report, range) {
   });
 
   function worksheet(name, rows) {
-    return `<Worksheet ss:Name="${name}"><Table>${
-      rows.map(row =>
-        "<Row>" + row.map(excelCell).join("") + "</Row>"
-      ).join("")
-    }</Table></Worksheet>`;
-  }
+  return '<Worksheet ss:Name="' + name + '"><Table>' +
+    rows.map(row =>
+      '<Row>' + row.map(excelCell).join('') + '</Row>'
+    ).join('') +
+    '</Table></Worksheet>';
+}
 
   return '<?xml version="1.0" encoding="UTF-8"?>' +
     '<?mso-application progid="Excel.Sheet"?>' +
