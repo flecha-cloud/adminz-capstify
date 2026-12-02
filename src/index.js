@@ -1310,74 +1310,75 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#0f9d91">
 <title>Capstify-Admin Z</title>
 <style>
-:root{color-scheme:dark;--bg:#000000;--panel:#5B21B6;--panel-alt:#6D28D9;--line:#A78BFA;--muted:#F0E7FF;--text:#FFFFFF;--accent:#A855F7;--accent2:#7C3AED;--danger:#FF7777}
+:root{color-scheme:light;--bg:#f3f6fb;--panel:#ffffff;--panel-alt:#eef5f7;--line:#dce5ed;--muted:#64748b;--text:#172b3a;--accent:#0f9d91;--accent2:#087f78;--danger:#d9485f;--shadow:0 12px 32px rgba(25,48,67,.08)}
 *{box-sizing:border-box}
-body{margin:0;background:#000000;color:var(--text);font-family:Arial,sans-serif}
+html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(ellipse at 8% 0%,#e2f3f1 0,transparent 34%),var(--bg);color:var(--text);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Arial,sans-serif;font-size:14px;line-height:1.5}
 .hidden{display:none!important}
 button,input,select,textarea{font:inherit}
-button{cursor:pointer}
-button:disabled{opacity:.5;cursor:not-allowed}
-.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-.auth-card{width:100%;max-width:420px;background:var(--panel);border:2px solid #68418A;border-radius:24px;padding:28px;box-shadow:7px 7px 0 #050609}
-.logo,.brand-icon{background:#55218A;border:2px solid #C084FC;border-radius:16px;display:grid;place-items:center}
-.logo{width:50px;height:50px;font-size:25px;margin-bottom:22px}
-h1{font-size:23px;margin:0 0 9px}
-.sub{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 24px}
-label{display:block;font-size:12px;color:#F3E8FF;margin:15px 0 8px}
-input,select,textarea{width:100%;padding:13px;background:#24113D;border:1px solid #C4B5FD;border-radius:10px;color:white;outline:none}
-input:focus,select:focus,textarea:focus{border-color:#C084FC}
-.primary{padding:12px 16px;border:2px solid #E9D5FF;border-radius:13px;background:var(--accent);color:#FFFFFF;font-weight:900;box-shadow:3px 3px 0 #050609}
-.full{width:100%;margin-top:22px}
-.secondary,.logout{border:1px solid #C4B5FD;background:#7C3AED;color:#FFFFFF;padding:10px 13px;border-radius:9px;font-size:12px}
+button{cursor:pointer;transition:transform .16s ease,background .16s ease,border-color .16s ease,box-shadow .16s ease}
+button:hover:not(:disabled){transform:translateY(-1px)}button:disabled{opacity:.55;cursor:not-allowed}
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:linear-gradient(135deg,rgba(15,157,145,.08),transparent 55%),radial-gradient(circle at 90% 90%,rgba(59,130,246,.08),transparent 30%)}
+.auth-card{width:100%;max-width:440px;background:rgba(255,255,255,.94);border:1px solid #e1e9ef;border-radius:25px;padding:34px;box-shadow:0 24px 70px rgba(28,53,72,.13)}
+.logo,.brand-icon{background:linear-gradient(145deg,#0f9d91,#087f78);border:0;border-radius:17px;display:grid;place-items:center;color:#fff;box-shadow:0 8px 18px rgba(15,157,145,.22)}
+.logo{width:54px;height:54px;font-size:26px;margin-bottom:24px}
+h1{font-size:24px;letter-spacing:-.5px;margin:0 0 8px;font-weight:760}
+.sub{font-size:13px;color:var(--muted);line-height:1.7;margin:0 0 25px}
+label{display:block;font-size:12px;font-weight:650;color:#42576a;margin:15px 0 7px}
+input,select,textarea{width:100%;padding:12px 13px;background:#f8fafc;border:1px solid #d8e2e9;border-radius:11px;color:#172b3a;outline:none;transition:border-color .15s,box-shadow .15s}
+input::placeholder,textarea::placeholder{color:#94a3b8}
+input:focus,select:focus,textarea:focus{border-color:#0f9d91;box-shadow:0 0 0 3px rgba(15,157,145,.12);background:#fff}
+.primary{padding:11px 16px;border:1px solid var(--accent);border-radius:11px;background:linear-gradient(135deg,#10a99b,#087f78);color:#fff;font-weight:700;box-shadow:0 5px 12px rgba(15,157,145,.18)}
+.primary:hover:not(:disabled){background:linear-gradient(135deg,#0d9488,#066d67);box-shadow:0 8px 18px rgba(15,157,145,.24)}
+.full{width:100%;margin-top:22px;min-height:46px}
+.secondary,.logout{border:1px solid #d7e2e8;background:#fff;color:#426071;padding:9px 13px;border-radius:10px;font-size:12px;font-weight:650}
+.secondary:hover:not(:disabled),.logout:hover:not(:disabled){background:#edf7f6;border-color:#a8d8d3;color:#087f78}
 .message{font-size:13px;line-height:1.5;margin-top:15px;color:var(--danger);min-height:18px}
 .app{display:block;min-height:100vh}
 .sidebar{display:none}
 .brand{display:flex;align-items:center;gap:11px;padding:4px 8px 25px}
 .brand-icon{width:40px;height:40px;font-size:21px}
 .brand strong{font-size:14px}.brand small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
-.nav-title{font-size:10px;color:#E9D5FF;padding:12px 10px 9px;letter-spacing:1px}
-.nav{width:100%;display:flex;gap:10px;text-align:left;padding:13px 12px;margin:3px 0;border:0;border-radius:10px;background:transparent;color:#F3E8FF;font-size:13px}
-.nav.active{background:var(--accent2);color:#E9D5FF}
-.main{min-width:0;padding:28px;max-width:1600px;margin:0 auto}
-.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px;padding:16px 18px;background:#6D28D9;border:2px solid #A78BFA;border-radius:20px;box-shadow:5px 5px 0 #050609}
-.header h1{font-size:23px}.header p{font-size:12px;color:var(--muted);margin:7px 0 0}
-.user-area{display:flex;align-items:center;gap:12px;position:relative}.user-name{font-size:12px;color:#FFFFFF}.menu-trigger{width:44px;height:44px;border:2px solid #A78BFA;border-radius:14px;background:#55218A;color:#F3E8FF;font-size:22px;font-weight:bold;box-shadow:3px 3px 0 #050609}.menu-popup{position:absolute;right:0;top:54px;width:230px;padding:10px;background:#6D28D9;border:2px solid #C4B5FD;border-radius:17px;box-shadow:6px 6px 0 #050609;z-index:10}.menu-popup .nav{margin:3px 0;border:1px solid transparent;border-radius:12px;color:#FFFFFF}.menu-popup .nav:hover,.menu-popup .nav.active{background:#55218A;border-color:#C084FC;color:#E9D5FF}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
-.stat,.panel{background:var(--panel);border:2px solid #68418A;border-radius:19px;padding:18px;box-shadow:4px 4px 0 #050609}
-.stat-icon{font-size:21px;margin-bottom:15px}.stat-label{font-size:12px;color:#F3E8FF}
-.stat-value{font-size:25px;font-weight:bold;margin-top:9px;overflow-wrap:anywhere}
-.stat-note{font-size:10px;color:#E9D5FF;margin-top:8px}
-.revenue{margin-top:15px;background:#7C3AED;border:2px solid #C4B5FD;border-radius:19px;padding:19px;box-shadow:4px 4px 0 #050609}
-.revenue-label{font-size:12px;color:#F3E8FF}.revenue-value{font-size:24px;font-weight:bold;margin-top:10px}
-.bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:15px}
-.panel h3{font-size:13px;margin:0 0 12px}.panel p{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
+.nav-title{font-size:10px;color:#7c929f;padding:12px 10px 9px;letter-spacing:1px}
+.nav{width:100%;display:flex;gap:10px;text-align:left;padding:12px 13px;margin:3px 0;border:0;border-radius:11px;background:transparent;color:#526879;font-size:13px;font-weight:600}
+.nav:hover{background:#eef7f6;color:#087f78}.nav.active{background:#e4f5f2;color:#087f78}
+.main{min-width:0;padding:30px;max-width:1600px;margin:0 auto}
+.header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:26px;padding:19px 22px;background:rgba(255,255,255,.94);border:1px solid #e2eaf0;border-radius:18px;box-shadow:var(--shadow)}
+.header h1{font-size:23px}.header p{font-size:12px;color:var(--muted);margin:6px 0 0}
+.user-area{display:flex;align-items:center;gap:12px;position:relative}.user-name{font-size:12px;color:#526879;font-weight:650}
+.menu-trigger{width:43px;height:43px;border:1px solid #dce7eb;border-radius:13px;background:#f5faf9;color:#087f78;font-size:20px;font-weight:bold}
+.menu-popup{position:absolute;right:0;top:53px;width:230px;padding:10px;background:#fff;border:1px solid #e0e9ed;border-radius:16px;box-shadow:0 18px 45px rgba(25,48,67,.16);z-index:10}
+.menu-popup .nav{margin:3px 0;border:1px solid transparent;border-radius:10px;color:#42576a}.menu-popup .nav:hover,.menu-popup .nav.active{background:#e8f6f4;border-color:#ccebe6;color:#087f78}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}
+.stat,.panel{background:var(--panel);border:1px solid #e2eaf0;border-radius:17px;padding:19px;box-shadow:var(--shadow)}
+.stat-icon{font-size:21px;margin-bottom:13px}.stat-label{font-size:12px;color:#718494;font-weight:600}
+.stat-value{font-size:26px;font-weight:760;letter-spacing:-.5px;margin-top:8px;overflow-wrap:anywhere;color:#183449}
+.stat-note{font-size:10px;color:#8294a2;margin-top:8px}
+.revenue{margin-top:15px;background:linear-gradient(120deg,#087f78,#10a99b);border:1px solid #0b9489;color:#fff;border-radius:17px;padding:21px;box-shadow:0 12px 25px rgba(15,157,145,.16)}
+.revenue-label{font-size:12px;color:#d8fffa}.revenue-value{font-size:26px;font-weight:760;margin-top:8px}
+.bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-top:15px}
+.panel h3{font-size:14px;margin:0 0 12px;color:#1d394d}.panel p{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
 .section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:17px}
-.section-head h2{font-size:17px;margin:0}
+.section-head h2{font-size:18px;margin:0;letter-spacing:-.2px}
 .toolbar{display:flex;gap:10px;margin-bottom:15px}.toolbar input{max-width:360px}
 .stock-toolbar{align-items:center;flex-wrap:wrap}.stock-toolbar .stock-select-all{display:flex;align-items:center;gap:8px;margin:0;color:var(--muted);font-size:12px}.stock-toolbar .stock-select-all input{width:16px;height:16px;accent-color:var(--accent)}.stock-check{width:16px;height:16px;accent-color:var(--accent)}
-.table-wrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:13px}
+.table-wrap{overflow-x:auto;background:#fff;border:1px solid #e1e9ef;border-radius:13px}
 table{width:100%;border-collapse:collapse;min-width:650px}
-th,td{text-align:left;padding:14px;border-bottom:1px solid var(--line);font-size:12px}
-th{color:var(--muted);font-weight:normal}td{color:#FFFFFF}
-.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #C4B5FD;border-radius:9px;background:#7C3AED;color:#FFFFFF;font-size:11px;margin-right:4px}
-.action.delete{color:var(--danger)}.empty{text-align:center;color:var(--muted);padding:35px}
-.modal-bg{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
-.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#6D28D9;border:2px solid #C4B5FD;border-radius:22px;padding:23px;box-shadow:7px 7px 0 #050609}
+th,td{text-align:left;padding:14px;border-bottom:1px solid #edf1f4;font-size:12px}
+th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:hover{background:#f8fbfb}
+.muted{color:var(--muted)}.action{padding:7px 10px;border:1px solid #d3e7e4;border-radius:8px;background:#eff8f7;color:#087f78;font-size:11px;font-weight:650;margin-right:4px}.action:hover{background:#dff2ef}.action.delete{color:var(--danger);background:#fff5f6;border-color:#f4d5da}.empty{text-align:center;color:var(--muted);padding:35px}
+.modal-bg{position:fixed;inset:0;background:rgba(17,35,49,.48);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
+.modal{width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#fff;border:1px solid #e1e9ef;border-radius:20px;padding:24px;box-shadow:0 24px 70px rgba(13,35,51,.25)}
 .modal h2{font-size:18px;margin:0 0 17px}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
 .notice{font-size:12px;margin-top:12px;color:var(--danger);line-height:1.5;min-height:18px}
-.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:20;background:#55218A;border:1px solid #C084FC;padding:12px 17px;border-radius:12px;font-size:13px;box-shadow:0 8px 30px #0008;max-width:90vw}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:20;background:#183449;color:#fff;border:1px solid #31566d;padding:12px 17px;border-radius:12px;font-size:13px;box-shadow:0 8px 30px #102a3b33;max-width:90vw}
 @media(max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:650px){
- .app{display:block}.main{padding:16px 12px}.menu-popup{width:min(230px,calc(100vw - 28px))}
- .header{align-items:flex-start}.header h1{font-size:20px}.user-name{display:none}
- .stats{gap:9px}.stat{padding:14px}.stat-value{font-size:22px}
- .bottom-grid{grid-template-columns:1fr}.section-head{align-items:flex-start}
- .form-grid{grid-template-columns:1fr}.toolbar{flex-direction:column}.toolbar input{max-width:none}
-}
+@media(max-width:650px){.app{display:block}.main{padding:16px 12px}.menu-popup{width:min(230px,calc(100vw - 28px))}.header{align-items:flex-start;padding:15px}.header h1{font-size:20px}.user-name{display:none}.stats{gap:9px}.stat{padding:14px}.stat-value{font-size:22px}.bottom-grid{grid-template-columns:1fr}.section-head{align-items:flex-start}.form-grid{grid-template-columns:1fr}.toolbar{flex-direction:column}.toolbar input{max-width:none}.auth-card{padding:25px 21px;border-radius:20px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -1617,13 +1618,15 @@ th{color:var(--muted);font-weight:normal}td{color:#FFFFFF}
     button.disabled = true;
     setAuthMessage("Memeriksa akun...");
     try {
-      const result = await apiFetch("/api/login", {
+      await apiFetch("/api/login", {
         method: "POST",
-        body: { username: $("loginUsername").value, password: $("loginPassword").value }
+        body: { username: $("loginUsername").value.trim(), password: $("loginPassword").value }
       });
+      // Confirm the HttpOnly session cookie is accepted before opening the dashboard.
+      const session = await apiFetch("/api/me");
       $("loginPassword").value = "";
       setAuthMessage("");
-      enterApp(result.user);
+      enterApp(session.user);
     } catch (error) {
       setAuthMessage(error.message);
     } finally {
