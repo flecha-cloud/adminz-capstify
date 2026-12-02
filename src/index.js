@@ -1527,8 +1527,8 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
 <div id="shippingModal" class="modal-bg hidden"><div class="modal"><h2>Informasi Pengiriman</h2><p class="muted">Lengkapi informasi berikut sebelum pesanan mulai dikemas.</p><form id="shippingForm"><label>Kurir / Logistik</label><input id="shippingCourier" required maxlength="100" placeholder="Contoh: J&T, JNE, SiCepat"><label>Nomor Resi</label><input id="shippingTracking" required maxlength="100"><label>Tujuan / Kota (opsional)</label><input id="shippingCity" maxlength="150"><label>Nama Penerima (opsional)</label><input id="shippingRecipient" maxlength="150"><label>Nomor HP (opsional)</label><input id="shippingPhone" maxlength="40"><label>Alamat Lengkap (opsional)</label><textarea id="shippingAddress" rows="3" maxlength="1000"></textarea><div id="shippingNotice" class="notice"></div><div class="modal-actions"><button id="cancelShipping" class="secondary" type="button">Batal</button><button id="saveShipping" class="primary" type="submit">Simpan & Mulai Dikemas</button></div></form></div></div>
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"></script>
 <script>
 (() => {
   "use strict";
