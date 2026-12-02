@@ -2236,7 +2236,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
       "2. Barang Sudah Ada Resi: "+Number(metrics.receiptOrders||0),
       "3. Barang Diserahkan ke Logistik: "+Number(metrics.shippedOrders||0),
       "4. Barang Belum Diproses: "+Number(metrics.unprocessedOrders||0)
-    ].join("\n");
+    ].join("\\n");
   }
   $("generateReportChat").addEventListener("click",async()=>{
     const button=$("generateReportChat"),range=reportDates();button.disabled=true;
