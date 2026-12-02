@@ -516,7 +516,7 @@ async function api(request, env, path) {
       if (!columns || !Array.isArray(rows) || rows.length > 40) return json({ success: false, message: "Potongan data pemulihan tidak valid." }, 400);
       if (!rows.length) return json({ success: true, imported: 0 });
       const statements = rows.map(row => {
-        const legacyDeducted = ["processing", "packed", "shipped", "delivered", "completed"].includes(String(row.order_status || "").toLowerCase()) ? 1 : 0;
+        const legacyDeducted = ["packed", "shipped", "delivered", "completed"].includes(String(row.order_status || "").toLowerCase()) ? 1 : 0;
         const values = columns.map(c => {
           if (row[c] !== undefined && row[c] !== null) return row[c];
           if (c === "payment_method") return "non_cod";
@@ -546,52 +546,6 @@ async function api(request, env, path) {
     }
     return json({ success: false, message: "Endpoint internal tidak ditemukan." }, 404);
   }
-  // Temporary, non-destructive cookie transport diagnostic.
-  if (method === "GET" && path === "/api/cookie-probe-set") {
-    const probe = randomHex(32);
-    return json({ success: true, message: "Cookie probe dikirim. Buka endpoint pemeriksaan berikutnya." }, 200, {
-      "Set-Cookie": `capstify_cookie_probe=${probe}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=300`
-    });
-  }
-
-  if (method === "GET" && path === "/api/cookie-probe-check") {
-    const probe = cookie(request, "capstify_cookie_probe");
-    return json({
-      cookiePresent: !!probe,
-      cookieFormatValid: !!probe && /^[a-f0-9]{64}$/.test(probe),
-      diagnostic: "cookie-probe-v1"
-    });
-  }
-
-  if (method === "GET" && path === "/api/session-debug") {
-    await ensureSessionSchema(env);
-
-    const token = cookie(request, "capstify_session");
-    const cookiePresent = !!token;
-    const cookieFormatValid = !!token && /^[a-f0-9]{64}$/.test(token);
-
-    let sessionFound = false;
-
-    if (cookieFormatValid) {
-      const row = await env.DB.prepare(`
-        SELECT id FROM sessions
-        WHERE token_hash = ? AND expires_at > ?
-        LIMIT 1
-      `).bind(
-        await digest(token),
-        new Date().toISOString()
-      ).first();
-
-      sessionFound = !!row;
-    }
-
-    return json({
-      cookiePresent,
-      cookieFormatValid,
-      sessionFound,
-      diagnostic: "login-cookie-diagnostic-v1"
-    });
-        }
   const user = await currentUser(request, env);
   if (!user) {
     return json({ success: false, message: "Sesi login berakhir. Silakan login kembali." }, 401);
@@ -777,6 +731,7 @@ async function api(request, env, path) {
       SELECT o.id, o.order_number, o.platform, o.customer_name, o.customer_phone,
              o.shipping_address, o.total_amount, o.payment_method, o.order_status, COALESCE(o.refund_amount,0) AS refund_amount, COALESCE(o.stock_returned,0) AS stock_returned,
              COALESCE(o.order_date, date(o.created_at, '+7 hours')) AS order_date,
+             o.created_at, sh.shipped_at, sh.delivered_at,
              COALESCE(sh.courier, '') AS courier,
              COALESCE(sh.tracking_number, '') AS tracking_number,
              COALESCE(sh.notes, '') AS shipping_notes,
@@ -857,7 +812,7 @@ async function api(request, env, path) {
     try {
       const statements = [
         env.DB.prepare(`INSERT INTO orders (order_number, platform, customer_name, customer_phone, shipping_address, total_amount, payment_status, payment_method, stock_deducted, order_status, order_date)
-          VALUES (?, ?, '', '', '', ?, ?, ?, 0, 'processing', ?)`)
+          VALUES (?, ?, '', '', '', ?, ?, ?, 0, 'new', ?)`)
           .bind(orderNumber, platform, total, payment, paymentMethod, orderDate),
         env.DB.prepare(`INSERT INTO shipments (order_id, courier, tracking_number, shipping_status)
           SELECT id, '', '', 'pending' FROM orders WHERE order_number = ?`).bind(orderNumber),
@@ -871,7 +826,7 @@ async function api(request, env, path) {
       await env.DB.batch(statements);
       const saved = await env.DB.prepare("SELECT id FROM orders WHERE order_number = ?").bind(orderNumber).first();
       if (!saved) return json({ success: false, message: "Pesanan gagal disimpan." }, 500);
-      return json({ success: true, orderId: Number(saved.id), orderStatus: "processing", message: "Pesanan berhasil dicatat. Lengkapi pengiriman saat mulai dikemas; stok belum berkurang." }, 201);
+      return json({ success: true, orderId: Number(saved.id), orderStatus: "new", message: "Pesanan berhasil dicatat dengan status Belum Diproses. Mulai pengemasan untuk mengubah status." }, 201);
     } catch (e) {
       if (String(e).toLowerCase().includes("unique")) return json({ success: false, message: "Nomor pesanan sudah pernah digunakan." }, 409);
       console.error(e);
@@ -1035,7 +990,7 @@ async function api(request, env, path) {
     if (["cancelled", "delivered", "completed"].includes(oldStatus)) return json({ success: false, message: "Pesanan yang sudah dibatalkan atau selesai tidak dapat diubah." }, 400);
     const allowedNext = { new: ["processing", "cancelled"], processing: ["packed", "cancelled"], packed: ["shipped", "cancelled"], shipped: ["delivered", "cancelled"] };
     if (!(allowedNext[oldStatus] || []).includes(nextStatus))
-      return json({ success: false, message: "Urutan status tidak valid. Ikuti tahap Diproses → Dikemas → Dikirim → Selesai." }, 409);
+      return json({ success: false, message: "Urutan status tidak valid. Ikuti tahap Belum Diproses → Sedang Diproses → Siap Dikirim → Dalam Perjalanan → Selesai." }, 409);
 
     const shipping = b?.shipping && typeof b.shipping === "object" ? b.shipping : b;
     const courier = String(shipping?.courier || "").trim().slice(0, 100);
@@ -1343,7 +1298,7 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0f9d91">
+<meta name="theme-color" content="#08070b">
 <title>Capstify-Admin Z</title>
 <style>
 :root{color-scheme:light;--bg:#f3f6fb;--panel:#ffffff;--panel-alt:#eef5f7;--line:#dce5ed;--muted:#64748b;--text:#172b3a;--accent:#0f9d91;--accent2:#087f78;--danger:#d9485f;--shadow:0 12px 32px rgba(25,48,67,.08)}
@@ -1354,12 +1309,20 @@ body{margin:0;background:radial-gradient(ellipse at 8% 0%,#e2f3f1 0,transparent 
 button,input,select,textarea{font:inherit}
 button{cursor:pointer;transition:transform .16s ease,background .16s ease,border-color .16s ease,box-shadow .16s ease}
 button:hover:not(:disabled){transform:translateY(-1px)}button:disabled{opacity:.55;cursor:not-allowed}
-.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:linear-gradient(135deg,rgba(15,157,145,.08),transparent 55%),radial-gradient(circle at 90% 90%,rgba(59,130,246,.08),transparent 30%)}
-.auth-card{width:100%;max-width:440px;background:rgba(255,255,255,.94);border:1px solid #e1e9ef;border-radius:25px;padding:34px;box-shadow:0 24px 70px rgba(28,53,72,.13)}
-.logo,.brand-icon{background:linear-gradient(145deg,#0f9d91,#087f78);border:0;border-radius:17px;display:grid;place-items:center;color:#fff;box-shadow:0 8px 18px rgba(15,157,145,.22)}
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(ellipse at 15% 12%,rgba(255,79,163,.18),transparent 38%),radial-gradient(ellipse at 90% 88%,rgba(190,24,93,.14),transparent 34%),#08070b;color:#fff}
+.auth-card{width:100%;max-width:440px;background:linear-gradient(155deg,rgba(25,20,29,.98),rgba(13,12,17,.98));border:1px solid rgba(255,79,163,.3);border-radius:25px;padding:34px;box-shadow:0 28px 85px rgba(0,0,0,.55),0 0 35px rgba(255,79,163,.08)}
+.logo{background:linear-gradient(145deg,#ff68b3,#d82d83);border:0;border-radius:17px;display:grid;place-items:center;color:#fff;box-shadow:0 8px 22px rgba(255,79,163,.25)}.brand-icon{background:linear-gradient(145deg,#0f9d91,#087f78);border:0;border-radius:17px;display:grid;place-items:center;color:#fff;box-shadow:0 8px 18px rgba(15,157,145,.22)}
 .logo{width:54px;height:54px;font-size:26px;margin-bottom:24px}
 h1{font-size:24px;letter-spacing:-.5px;margin:0 0 8px;font-weight:760}
-.sub{font-size:13px;color:var(--muted);line-height:1.7;margin:0 0 25px}
+.sub{font-size:13px;color:#b9aeb9;line-height:1.7;margin:0 0 25px}
+#authWrap h1{color:#fff}
+#authWrap label{color:#eadde7}
+#authWrap input{background:#100e14;border:1px solid #40303d;color:#fff}
+#authWrap input::placeholder{color:#8e7d8b}
+#authWrap input:focus{border-color:#ff4fa3;box-shadow:0 0 0 3px rgba(255,79,163,.16);background:#151019}
+#authWrap .primary{border-color:#f34b9c;background:linear-gradient(135deg,#ff68b3,#d82d83);box-shadow:0 7px 20px rgba(255,79,163,.2)}
+#authWrap .primary:hover:not(:disabled){background:linear-gradient(135deg,#ff82c0,#c91e73)}
+#authWrap .message{color:#ff9ac9}
 label{display:block;font-size:12px;font-weight:650;color:#42576a;margin:15px 0 7px}
 input,select,textarea{width:100%;padding:12px 13px;background:#f8fafc;border:1px solid #d8e2e9;border-radius:11px;color:#172b3a;outline:none;transition:border-color .15s,box-shadow .15s}
 input::placeholder,textarea::placeholder{color:#94a3b8}
@@ -1592,21 +1555,31 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   const setAuthMessage = (message) => { $("authMessage").textContent = message || ""; };
 
   async function apiFetch(path, options = {}) {
-    const response = await fetch(path, {
+    // Semua endpoint dashboard harus tetap pada origin Worker yang sama agar
+    // cookie HttpOnly capstify_session selalu ikut dikirim oleh browser.
+    const target = new URL(path, window.location.origin);
+    if (target.origin !== window.location.origin) throw new Error("Alamat API tidak sesuai dengan domain aplikasi.");
+    const response = await fetch(target.toString(), {
       method: options.method || "GET",
-      credentials: "include",
+      credentials: "same-origin",
       cache: "no-store",
-      headers: options.body ? { "Content-Type": "application/json" } : {},
-      body: options.body ? JSON.stringify(options.body) : undefined
+      redirect: "error",
+      headers: { "Accept": "application/json", ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined
     });
+    const contentType = response.headers.get("content-type") || "";
     let data;
-    try { data = await response.json(); }
-    catch { throw new Error("Server mengirim respons yang tidak dapat dibaca."); }
+    try {
+      if (!contentType.toLowerCase().includes("application/json")) throw new Error("Respons bukan JSON.");
+      data = await response.json();
+    } catch {
+      throw new Error(response.status === 404
+        ? "Endpoint API tidak ditemukan pada deployment ini. Periksa URL Worker dan versi source yang diunggah."
+        : "Server mengirim respons yang tidak dapat dibaca. Periksa deployment Worker.");
+    }
     if (!response.ok || data.success === false) {
-      if (response.status === 401 && path !== "/api/login" && path !== "/api/me") {
-        showAuth();
-      }
-      throw new Error(data.message || "Permintaan gagal.");
+      if (response.status === 401 && !["/api/login", "/api/me"].includes(path)) showAuth();
+      throw new Error(data.message || ("Permintaan gagal (" + response.status + ")."));
     }
     return data;
   }
@@ -1620,6 +1593,20 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   }
 
   async function initialize() {
+    // Cek sesi lebih dulu. Jika masih valid, dashboard langsung dibuka tanpa
+    // bergantung pada endpoint status setup atau meminta login ulang.
+    try {
+      const me = await apiFetch("/api/me");
+      if (me?.success && me?.user) {
+        enterApp(me.user);
+        return;
+      }
+    } catch (error) {
+      if (!/401|sesi|tidak valid/i.test(error?.message || "")) {
+        setAuthMessage(error.message || "Tidak dapat memeriksa sesi.");
+      }
+    }
+
     try {
       const status = await apiFetch("/api/setup-status");
       if (status.setupRequired) {
@@ -1627,17 +1614,13 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
         $("setupForm").classList.remove("hidden");
         $("authTitle").textContent = "Buat Administrator";
         $("authSubtitle").textContent = "Konfigurasi awal Capstify-Admin Z";
-        return;
-      }
-      try {
-        const me = await apiFetch("/api/me");
-        enterApp(me.user);
-      } catch {
+      } else {
         $("loginForm").classList.remove("hidden");
         $("setupForm").classList.add("hidden");
       }
     } catch (error) {
-      setAuthMessage(error.message);
+      $("loginForm").classList.remove("hidden");
+      setAuthMessage(error.message || "Tidak dapat menghubungi server.");
     }
   }
 
@@ -1660,6 +1643,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
       });
       // Confirm the HttpOnly session cookie is accepted before opening the dashboard.
       const session = await apiFetch("/api/me");
+      if (!session?.success || !session?.user) throw new Error("Login berhasil, tetapi sesi belum dapat diverifikasi. Silakan coba lagi.");
       $("loginPassword").value = "";
       setAuthMessage("");
       enterApp(session.user);
@@ -1983,7 +1967,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
       $("ordersNext").disabled=ordersPage>=ordersTotalPages;
       $("ordersPagination").style.display=ordersTotalPages>1?"flex":"none";
       if(!rows.length){$("ordersBody").innerHTML='<tr><td colspan="8" class="empty">Belum ada pesanan. Tekan Catat Pesanan untuk mulai.</td></tr>';return;}
-      $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dikirim",delivered:"Selesai",completed:"Selesai",partially_refunded:"Refund Sebagian",refunded:"Refund Penuh",cancelled:"Dibatalkan"}[status]||status; const refundTag=Number(o.refund_amount||0)>0?" · Refund tercatat "+money(o.refund_amount):""; const method=String(o.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD"; const date=formatOrderDate(o.order_date,o.created_at); const actions=status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Mulai Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-pack="\${Number(o.id)}">Mulai Dikemas</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="packed"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?(\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`+(Number(o.refund_amount||0)===0?\`<button class="action" data-refund="\${Number(o.id)}">Catat Refund</button>\`:"")):["delivered","completed"].includes(status)?(Number(o.refund_amount||0)===0?\`<button class="action" data-refund="\${Number(o.id)}">Catat Refund</button>\`:""):""; const badge=status==="cancelled"?"color:#ff7777":status==="delivered"||status==="completed"?"color:#86efac":status==="packed"||status==="shipped"?"color:#c4b5fd":"color:#fcd34d"; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td><strong>\${method}</strong></td><td>\${escapeHtml(o.tracking_number||"—")}</td><td>\${money(o.total_amount)}</td><td><strong style="\${badge}">\${label}\${refundTag}</strong></td><td>\${actions}<button class="action delete" data-trash="\${Number(o.id)}">Hapus</button></td></tr>\`;}).join("");
+      $("ordersBody").innerHTML=rows.map(o=>{const status=String(o.order_status||"new").toLowerCase(); const label={new:"Belum Diproses",processing:"Sedang Diproses",packed:"Siap Dikirim",shipped:"Dalam Perjalanan",delivered:"Selesai",completed:"Selesai",partially_refunded:"Refund Sebagian",refunded:"Refund Penuh",cancelled:"Dibatalkan"}[status]||status; const refundTag=Number(o.refund_amount||0)>0?" · Refund tercatat "+money(o.refund_amount):""; const method=String(o.payment_method||"non_cod").toLowerCase()==="cod"?"COD":"Non-COD"; const date=formatOrderDate(o.order_date,o.created_at); const actions=status==="new"?\`<button class="action" data-process="\${Number(o.id)}">Mulai Proses</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="processing"?\`<button class="action" data-pack="\${Number(o.id)}">Mulai Dikemas</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="packed"?\`<button class="action" data-ship="\${Number(o.id)}">Tandai Dikirim</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`:status==="shipped"?(\`<button class="action" data-done="\${Number(o.id)}">Selesai</button><button class="action delete" data-cancel="\${Number(o.id)}">Batal</button>\`+(Number(o.refund_amount||0)===0?\`<button class="action" data-refund="\${Number(o.id)}">Catat Refund</button>\`:"")):["delivered","completed"].includes(status)?(Number(o.refund_amount||0)===0?\`<button class="action" data-refund="\${Number(o.id)}">Catat Refund</button>\`:""):""; const badge=status==="cancelled"?"color:#ff7777":status==="delivered"||status==="completed"?"color:#86efac":status==="packed"||status==="shipped"?"color:#c4b5fd":"color:#fcd34d"; return \`<tr><td><strong>\${escapeHtml(o.order_number)}</strong></td><td>\${escapeHtml(date)}</td><td>\${escapeHtml(o.platform)}</td><td><strong>\${method}</strong></td><td>\${escapeHtml(o.tracking_number||"—")}</td><td>\${money(o.total_amount)}</td><td><strong style="\${badge}">\${label}\${refundTag}</strong></td><td>\${actions}<button class="action delete" data-trash="\${Number(o.id)}">Hapus</button></td></tr>\`;}).join("");
       $("ordersBody").querySelectorAll("[data-process]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.process),"processing","Mulai proses pesanan ini? Stok belum berkurang.")));
       $("ordersBody").querySelectorAll("[data-pack]").forEach(b=>b.addEventListener("click",()=>openShippingModal(Number(b.dataset.pack))));
       $("ordersBody").querySelectorAll("[data-ship]").forEach(b=>b.addEventListener("click",()=>changeOrderStatus(Number(b.dataset.ship),"shipped","Tandai pesanan sudah dikirim?")));
@@ -2103,7 +2087,7 @@ th{color:#718494;font-weight:700;background:#f8fafb}td{color:#30495b}tbody tr:ho
   });
   function reportPeriodLabel(){const p=$("reportPeriod").value;return p==="weekly"?"MINGGUAN":p==="monthly"?"BULANAN":"HARIAN";}
   function reportTitle(){return "REKAP PENJUALAN "+reportPeriodLabel();}
-  function reportStatusLabel(status){return ({new:"Baru",processing:"Diproses",packed:"Dikemas",shipped:"Dalam Pengiriman",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan",partially_refunded:"Refund",refunded:"Refund"})[String(status||"new").toLowerCase()]||String(status||"—");}
+  function reportStatusLabel(status){return ({new:"Belum Diproses",processing:"Sedang Diproses",packed:"Siap Dikirim",shipped:"Dalam Perjalanan",delivered:"Selesai",completed:"Selesai",cancelled:"Dibatalkan",partially_refunded:"Refund",refunded:"Refund"})[String(status||"new").toLowerCase()]||String(status||"—");}
   function reportTableRows(rows){return rows.map((x,i)=>{
     const adjustment=x.row_type==="adjustment";
     const label=adjustment?(x.adjustment_type==="cancelled"?"Pembatalan":"Refund"):[x.product_name||"—",x.variant||""].filter(Boolean).join(" - ");
