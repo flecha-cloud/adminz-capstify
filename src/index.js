@@ -272,9 +272,6 @@ async function buildReportChatMetrics(env, from, to) {
 }
 
 async function buildReportData(env, from, to) {
-  
-
-async function buildReportData(env, from, to) {
   const salesResult = await env.DB.prepare(`
     SELECT
       'sale' AS row_type,
